@@ -2,7 +2,7 @@
 
 Ask a business question in plain English and get a chart, a short summary and the exact SQL behind it, inside guardrails a data team can trust.
 
-**Live demo:** _add your Streamlit Community Cloud link here_
+**Live demo:** https://clarity-arshia.streamlit.app
 
 [![tests](https://github.com/arshia-shaik/clarity/actions/workflows/tests.yml/badge.svg)](https://github.com/arshia-shaik/clarity/actions/workflows/tests.yml)
 
