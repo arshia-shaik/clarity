@@ -59,8 +59,8 @@ def _style(chart, height):
                             labelFontSize=12, labelLimit=220))
 
 
-def line(df, x, y, height=300, date_format="%b", previous=None):
-    """A trend with a soft fill. `previous` names a column to draw as a dashed comparison line."""
+def line(df, x, y, height=300, date_format="%b", previous=None, names=("This period", "Previous period")):
+    """A trend with a soft fill. `previous` is a column to draw as a dashed comparison line, and `names` labels both."""
     teal, _, _, _, muted, surface, _ = colors()
     # Ticks sit on real data points, thinned to at most 14
     ticks = [alt.DateTime(year=d.year, month=d.month, date=d.day) for d in df[x].iloc[::len(df) // 15 + 1]]
@@ -76,7 +76,7 @@ def line(df, x, y, height=300, date_format="%b", previous=None):
         alt.GradientStop(color=teal, offset=0), alt.GradientStop(color="transparent", offset=1)]), opacity=0.22)
     if not previous:
         return _style(fill + base.mark_line(color=teal, strokeWidth=2.5) + points, height)
-    names = ["This period", "Previous period"]
+    names = list(names)
     scale = alt.Scale(domain=names, range=[teal, muted])
     tip = [alt.Tooltip(f"{x}:T", title=label(x), format="%d %b %Y"),
            alt.Tooltip(f"{y}:Q", title=names[0], format=_format(y)),

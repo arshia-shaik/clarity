@@ -16,10 +16,12 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 ```
 
 ## Architecture
-- `streamlit_app.py`: pages (Ask, AI analyst, Your data, Insights, Dashboard, Compare roles, SQL lab, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
+- `streamlit_app.py`: pages (Ask, My board, AI analyst, Insights, What if, Your data, Dashboard, Compare roles, SQL lab, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
 - `clarity/data.py`: generates synthetic data (seed 42) into in-memory DuckDB. Base tables in schema `base`; one schema of views per role (`exec`, `west`, `steward`) applies masking and row filters. `run_query()` sets the schema per request.
 - `clarity/semantic.py`: table and metric definitions, plus `LIBRARY` of vetted questions with reviewed SQL. `match_library()` routes questions.
 - `clarity/insights.py`: peer-comparison anomaly scan, plain-language explanations and the HTML briefing. No AI.
+- `clarity/board.py`: pinned questions and share links. A board stores questions, never results; links carry reviewed questions only, never SQL.
+- `clarity/whatif.py`: what-if arithmetic on real orders. A replay, not a forecast: keep that wording.
 - `clarity/upload.py`: visitor CSVs. Mask before loading; one in-memory DuckDB per session, never the shared one.
 - `clarity/style.py` and `.streamlit/config.toml`: look and feel. Prefer theme options over CSS; check light and dark.
 - `clarity/charts.py`: Altair charts and `table()` formatting. Use these rather than `st.bar_chart` / `st.line_chart`.

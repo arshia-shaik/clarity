@@ -24,6 +24,8 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 
 - **Ask your data:** plain-English questions → chart, answer, SQL, CSV download.
 - **AI analyst:** ask *why*. Claude plans several queries, each one passes the same guardrails, and the answer is withheld if it contains a number the results don't.
+- **My board:** pin any answer to a live board. It stores questions, not results, so it re-runs with the viewer's own access. Share it by link, or ask Claude for a fact-checked briefing on the whole board.
+- **What if:** replay the year's real orders with fewer returns, fewer cancellations, different prices or without the October dip, or work backwards from a revenue target.
 - **Your data:** upload a CSV and get typed columns, a quality report, automatic masking of likely personal details, a chart builder and guarded SQL. Each file lives in its own in-memory database for one session.
 - **Insights:** a significance test flags regions, categories, channels or segments that move differently from their peers, explains the movement, and exports a one-page briefing.
 - **SQL lab:** write any SQL, or load an attack, and see what the guardrail decides.
@@ -71,6 +73,8 @@ clarity/semantic.py       # tables, metric definitions, vetted question library
 clarity/guard.py          # injection, redaction, SQL validation, summary fact-check
 clarity/ai.py             # Claude: SQL generation and summaries
 clarity/insights.py       # anomaly scan, explanations, HTML briefing
+clarity/board.py          # pinned questions, ready-made boards, share links
+clarity/whatif.py         # the what-if arithmetic
 clarity/upload.py         # bring-your-own CSV: cleaning, masking, isolation
 clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
@@ -141,6 +145,8 @@ Needed before real company data goes in: a real login. The role picker is a demo
 - The demo data is synthetic.
 - Personal-detail detection in uploads is pattern-based and can miss things.
 - Automated tests run live Snowflake mode against a stand-in. `python setup_snowflake.py load` checks a real account.
+- What if is a replay with your assumptions, not a forecast. Effects are calculated separately and added up.
+- A board lives in its link or browser session. Questions written by AI aren't included in the link.
 - Regex redaction is pattern-based, not a named-entity model.
 - Question matching is keyword-based. It recognises a fixed list of filters and dimensions, so unusual phrasing can still be missed.
 - The injection check is deliberately strict: it refuses genuine questions containing words like "drop" or "update".

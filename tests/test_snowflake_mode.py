@@ -49,7 +49,7 @@ def test_every_vetted_question_on_snowflake(snowflake):
         assert res["query_id"] == "01b2-test"
 
 
-@pytest.mark.parametrize("path", ["insights", "dashboard", "compare-roles", "sql-lab"])
+@pytest.mark.parametrize("path", ["insights", "dashboard", "compare-roles", "sql-lab", "what-if"])
 def test_pages_on_snowflake(snowflake, path):
     at = snowflake(path)
     assert not at.exception and not at.error

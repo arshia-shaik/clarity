@@ -108,7 +108,7 @@ def test_ai_outage_falls_back(monkeypatch):
 
 # ---------- every page, in every role ----------
 @pytest.mark.parametrize("role", ROLES)
-@pytest.mark.parametrize("path", ["your-data", "insights", "dashboard", "compare-roles", "sql-lab", "quality", "governance",
+@pytest.mark.parametrize("path", ["my-board", "what-if", "your-data", "insights", "dashboard", "compare-roles", "sql-lab", "quality", "governance",
                                   "snowflake", "how-it-works"])
 def test_page_renders(path, role):
     from streamlit.util import calc_hash as calc_md5

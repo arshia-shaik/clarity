@@ -16,7 +16,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from clarity import ai, charts, guard, insights, journey, style, upload
+from clarity import ai, board, charts, guard, insights, journey, style, upload, whatif
 from clarity import snowflake_io as sf
 from clarity.data import REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report, run_query
 from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
@@ -55,6 +55,8 @@ ss.setdefault("cache", {})
 ss.setdefault("ai_calls", 0)
 ss.setdefault("history", [])
 ss.setdefault("chat", [])
+if "board" not in ss:  # a shared link opens with its questions already pinned
+    ss.board = board.from_link(st.query_params.get("board"))
 
 
 def log(**row):
@@ -268,7 +270,8 @@ def answer(question, status=None):
             spend_ai()
             tokens += ti + to
             try:
-                sql, tables = check(out.get("sql") or "", allow_pii)
+                sql_raw = out.get("sql") or ""
+                sql, tables = check(sql_raw, allow_pii)
                 trace.append(("SQL safety check (retry)", "Passed", "Repaired query is safe"))
                 explanation = out.get("explanation", explanation)
             except guard.SQLRejected as e2:
@@ -325,7 +328,8 @@ def answer(question, status=None):
     log(role=role, question=question, route=route, outcome="Answered", rows=len(df), tokens=tokens, ms=ms)
     return {"blocked": False, "df": df, "sql": sql, "tables": tables, "metrics": metrics, "route": route,
             "explanation": explanation, "assumptions": assumptions, "summary": summary,
-            "summary_note": summary_note, "warnings": warnings, "notes": notes, "chart": (item or {}).get("chart"), "query_id": df.attrs.get("query_id"), "trace": trace, "ms": ms, "tokens": tokens}
+            "summary_note": summary_note, "warnings": warnings, "notes": notes, "chart": (item or {}).get("chart"), "query_id": df.attrs.get("query_id"),
+            "pin": board.pin(item["q"] if item else clean_q, sql_raw), "trace": trace, "ms": ms, "tokens": tokens}
 
 
 def show_trace(trace):
@@ -343,9 +347,25 @@ def ask(question):
     ss.question = question
 
 
+def toggle_pin(pin):
+    """Button callback: add this question to the board, or take it off."""
+    if any(p["q"] == pin["q"] for p in ss.board):
+        ss.board = [p for p in ss.board if p["q"] != pin["q"]]
+    elif len(ss.board) >= board.MAX_PINS:
+        st.toast(f"A board holds {board.MAX_PINS} questions. Remove one first.", icon=":material/info:")
+    else:
+        ss.board = [*ss.board, pin]
+        st.toast("Pinned to My board", icon=":material/keep:")
+
+
 def show_result(i, question, asked_as, res):
     with st.container(border=True, key=f"card_result{i}"):
-        st.markdown(f"### {question.replace('$', chr(92) + '$')}")
+        title, keep = st.columns([5, 1], vertical_alignment="center")
+        title.markdown(f"### {question.replace('$', chr(92) + '$')}")
+        if res.get("pin"):
+            pinned = any(p["q"] == res["pin"]["q"] for p in ss.board)
+            keep.button("Pinned" if pinned else "Pin", key=f"pin{i}", on_click=toggle_pin, args=(res["pin"],),
+                        icon=":material/keep:", type="primary" if pinned else "secondary", width="stretch")
         if res["blocked"]:
             st.error(res["reason"], icon=":material/gpp_maybe:")
             if res.get("suggest"):
@@ -433,6 +453,8 @@ def page_insights():
                          icon=":material/trending_down:" if down else ":material/trending_up:")
                 st.markdown(f"### {insights.headline(f)}")
                 st.markdown(" ".join(why).replace("$", chr(92) + "$"))
+                if f["impact"] < 0:
+                    st.page_link(PAGES["whatif"], label="What if this hadn't happened?", icon=":material/tune:")
                 st.caption(f"Confidence: {abs(f['z']):.1f} standard errors from its peers. Flagged above {insights.Z_LIMIT:.0f}.")
             with right:
                 t1, t2, t3 = st.tabs([":material/show_chart: Trend", ":material/account_tree: Where it came from", ":material/code: SQL"], key=f"itabs{n}")
@@ -775,6 +797,209 @@ def page_analyst():
             box.update(label=f"Ran {len(turn['steps'])} queries", state="complete", expanded=False)
         ss.chat.append(turn)
         show_turn(len(ss.chat) - 1, turn, animate=True)
+
+
+# ---------- my board ----------
+@st.cache_data(ttl=600, show_spinner=False)
+def board_query(as_role, on_engine, sql):
+    """Cached per role and engine, so opening the board again doesn't wake the warehouse."""
+    return execute(sql, as_role), datetime.now()
+
+
+def set_board(pins):
+    ss.board = pins
+    ss.pop("board_brief", None)
+
+
+def board_link():
+    """The address of this board. Community Cloud serves the app from an inner path, which visitors never see."""
+    base = (st.context.url or "").split("?")[0].replace("/~/+", "").rstrip("/")
+    return f"{base}?board={board.to_link(ss.board)}"
+
+
+def board_card(n, pin):
+    """Run one pinned question as the current role. Returns (question, dataframe), or None if there is nothing to show."""
+    item = board.REVIEWED.get(pin["q"], {})
+    with st.container(border=True, key=f"card_pin{n}", height="stretch"):
+        title, remove = st.columns([12, 1], vertical_alignment="top")
+        title.markdown(f"**{pin['q'].replace('$', chr(92) + '$')}**")
+        remove.button("", key=f"unpin{n}", icon=":material/close:", type="tertiary", help="Remove from board", on_click=toggle_pin, args=(pin,))
+        try:
+            sql, _ = check(item.get("sql") or pin["sql"], ROLES[role]["pii"] or item.get("pii_ok", False))
+        except guard.SQLRejected:
+            st.info(f"{role} isn't allowed to see this one.", icon=":material/lock:")
+            return None
+        try:
+            df, ran = board_query(role, engine, sql)
+        except Exception:
+            logging.exception("Board query failed")
+            st.error("This question couldn't run just now. Try Refresh.", icon=":material/cloud_off:")
+            return None
+        st.markdown(f":gray[{plain_summary(df)}]".replace("$", chr(92) + "$"))
+        chart = charts.auto_chart(df, item.get("chart"), height=280)
+        if chart:
+            st.altair_chart(chart, width="stretch", key=f"pin_chart{n}")
+        else:
+            charts.table(df)
+        st.caption(f"{'Reviewed SQL' if item else 'Written by AI, checked by code'} · updated {ran:%H:%M}")
+    return pin["q"], df
+
+
+def write_brief(cards):
+    """Claude's reading of the whole board, or the same facts written by code when AI is off or fails the check."""
+    facts = "\n".join(f"- **{q}**  \n  {plain_summary(df)}" for q, df in cards)
+    if not API_KEY or not ai_allowed():
+        return {"text": facts, "note": "Written by code from the results."}
+    spend_ai()
+    t0 = time.time()
+    try:
+        text, tokens, bad = ai.brief(API_KEY, MODEL, cards)
+    except Exception:
+        logging.exception("Briefing failed")
+        return {"text": facts, "note": "The AI didn't respond, so this was written by code from the results."}
+    log(role=role, question="Brief me on my board", route="AI", outcome="AI text discarded" if bad else "Answered",
+        rows=sum(len(df) for _, df in cards), tokens=tokens, ms=int((time.time() - t0) * 1000))
+    if bad:
+        return {"text": facts, "note": f"The AI version was discarded because {', '.join(bad)} isn't in the data. This one was written by code."}
+    return {"text": text, "note": "Written by Claude and fact-checked: every number appears on this board."}
+
+
+def page_board():
+    style.header("My board", "Pin the answers you care about. They re-run live for whoever is looking, with that person's access.")
+    if link := board.to_link(ss.board):
+        st.query_params["board"] = link  # so a refresh or a bookmark keeps the board
+    else:
+        st.query_params.pop("board", None)
+    if not ss.board:
+        st.markdown("##### Start with a ready-made board")
+        for n, (col, (name, about, icon, picks)) in enumerate(zip(st.columns(3), board.STARTERS)):
+            with col.container(border=True, key=f"card_starter{n}", height="stretch"):
+                st.markdown(f"### :primary[:material/{icon}:] {name}")
+                st.markdown(f":gray[{about}]")
+                st.markdown("\n".join(f"- {LIBRARY[i]['q']}" for i in picks))
+                st.space("stretch")
+                st.button("Use this board", key=f"starter{n}", type="primary", width="stretch",
+                          on_click=set_board, args=([board.pin(LIBRARY[i]["q"]) for i in picks],))
+        st.page_link(PAGES["ask"], label="Or ask a question and pin the answer", icon=":material/forum:")
+        return
+
+    with st.container(horizontal=True, vertical_alignment="center"):
+        brief_me = st.button("Brief me", type="primary", icon=":material/auto_awesome:", key="brief_me")
+        with st.popover("Share", icon=":material/link:"):
+            st.markdown("**Anyone with this link sees the same questions.** Their own access decides the numbers. The link holds no data.")
+            st.code(board_link(), language=None, wrap_lines=True)
+            if any(p["sql"] for p in ss.board):
+                st.caption("Questions written by AI stay on your board and aren't in the link.")
+        st.button("Refresh", icon=":material/refresh:", key="board_refresh", on_click=board_query.clear)
+        st.button("Start over", icon=":material/restart_alt:", key="board_clear", type="tertiary", on_click=set_board, args=([],))
+        st.badge(role, icon=":material/person:", color="gray")
+        st.badge("Live on Snowflake" if on_snowflake() else "Demo warehouse", color="blue",
+                 icon=":material/ac_unit:" if on_snowflake() else ":material/database:")
+
+    brief_slot = st.container()
+    cards = []
+    for i in range(0, len(ss.board), 2):
+        for n, col in zip(range(i, min(i + 2, len(ss.board))), st.columns(2)):
+            with col:
+                cards.append(board_card(n, ss.board[n]))
+    cards = [c for c in cards if c and not c[1].empty]
+
+    # A briefing only stays up while it describes exactly what is on screen
+    shown = (role, engine, tuple(p["q"] for p in ss.board))
+    fresh = brief_me and bool(cards)
+    if fresh:
+        with brief_slot, st.spinner("Reading your board…"):
+            ss.board_brief = {"for": shown, **write_brief(cards)}
+    brief = ss.get("board_brief")
+    if brief and brief["for"] == shown:
+        with brief_slot.container(border=True, key="card_boardbrief"):
+            st.markdown("### :primary[:material/auto_awesome:] Your briefing")
+            text = brief["text"].replace("$", chr(92) + "$")
+            if fresh:
+                st.write_stream(w + " " for w in text.split(" "))
+            else:
+                st.markdown(text)
+            st.caption(f":material/verified: {brief['note']}")
+
+
+# ---------- what if ----------
+WHATIF_START = {"w_dip": True, "w_price": 0, "w_lost": 5, "w_cats": [], "w_returns": 25, "w_cancels": 0}
+SCENARIOS = {"Fix returns": {"w_dip": False, "w_returns": 50}, "Raise prices 5%": {"w_dip": False, "w_returns": 0, "w_price": 5},
+             "Everything together": {"w_returns": 50, "w_cancels": 25, "w_price": 5}, "Reset": {"w_dip": False, "w_returns": 0}}
+
+
+@st.cache_data(ttl=3600, show_spinner="Loading this year's orders…")
+def whatif_data(as_role, on_engine):
+    return whatif.load(governed)
+
+
+def usd(value, sign=False):
+    return f"{'-' if value < 0 else '+' if sign else ''}${abs(value):,.0f}"
+
+
+@st.fragment
+@survive_outage
+def whatif_body():
+    """A fragment, so moving a slider only recalculates this section. The data is loaded once."""
+    data = whatif_data(role, engine)
+    dip = next((f for f in scan(role, engine) if f["impact"] < 0), None)
+    for k, v in WHATIF_START.items():
+        ss.setdefault(k, v)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.markdown(":gray[Try:]")
+        for name, values in SCENARIOS.items():
+            st.button(name, key=f"scenario_{name}", type="tertiary" if name == "Reset" else "secondary",
+                      on_click=lambda values=values: ss.update({**WHATIF_START, **values}))
+
+    left, right = st.columns([2, 3], gap="large")
+    with left.container(border=True, key="card_levers"):
+        st.markdown("### Decisions")
+        if dip:
+            st.toggle(f"{dip['name']} keeps pace with the others in {dip['month']:%B}", key="w_dip",
+                      help=f"In reality, {insights.headline(dip)}.")
+        returns = st.slider("Returns prevented", 0, 100, step=5, format="%d%%", key="w_returns")
+        cancels = st.slider("Cancellations prevented", 0, 100, step=5, format="%d%%", key="w_cancels")
+        price = st.slider("Price change", -20, whatif.MAX_PRICE_RISE, step=1, format="%d%%", key="w_price")
+        cats = st.pills("Applies to", list(CATEGORIES), selection_mode="multi", key="w_cats", help="Leave empty for every category.")
+        lost = st.slider("Orders lost for every 10% price rise", 0, 30, step=1, format="%d%%", key="w_lost",
+                         help="Your assumption about how customers react. The data can't tell us this.")
+
+    actual, gains = whatif.replay(data, price, lost, cats, returns, cancels, dip if ss.w_dip else None)
+    before, extra = actual.sum(), sum(g.sum() for g in gains.values())
+    with right:
+        k = st.columns(2)
+        k[0].metric("Revenue in 2026", usd(before), border=True, height="stretch")
+        k[1].metric("With your decisions", usd(before + extra), f"{usd(extra, sign=True)} ({100 * extra / before:+.1f}%)" if gains else None,
+                    border=True, height="stretch")
+        with st.container(border=True, key="card_effect"):
+            if not gains:
+                st.info("Move a slider or pick an example to see what changes.", icon=":material/tune:")
+            else:
+                effect_tab, month_tab = st.tabs([":material/swap_vert: What each decision adds", ":material/show_chart: Month by month"], key="w_tabs")
+                effect = pd.DataFrame({"decision": list(gains), "revenue_change": [g.sum() for g in gains.values()]})
+                effect_tab.altair_chart(charts.bar(effect.sort_values("revenue_change", ascending=False), "decision", "revenue_change", 300),
+                                        width="stretch", key="w_effect")
+                months = pd.DataFrame({"month": actual.index, "revenue": (actual + sum(gains.values())).values, "actual": actual.values})
+                month_tab.altair_chart(charts.line(months, "month", "revenue", 300, previous="actual", names=("With your decisions", "What happened")),
+                                       width="stretch", key="w_months")
+
+    with st.container(border=True, key="card_goal"):
+        st.markdown("### Work backwards from a target")
+        ask_col, *cols = st.columns(4, gap="small", vertical_alignment="center")
+        target = ask_col.number_input("Extra revenue you want ($)", min_value=10_000, max_value=5_000_000, value=250_000, step=10_000, key="w_target")
+        ask_col.caption("Any one of these would get you there.")
+        plan = whatif.needed(data, target, lost, cats)
+        for col, (key, what) in zip(cols, (("returns", "Fewer returns"), ("cancels", "Fewer cancellations"), ("price", "Higher prices"))):
+            pct, most = plan[key]
+            col.metric(what, f"{pct:.1f}%" if key == "price" and pct else f"{pct:.0f}%" if pct else "Not enough", border=True, height="stretch",
+                       help=f"The most this could add by itself is {usd(most)}" + (f", with rises up to {whatif.MAX_PRICE_RISE}%." if key == "price" else "."))
+    st.caption(":material/info: This replays real 2026 orders. It isn't a forecast. Each effect is worked out separately and added up, "
+               "and a prevented return or cancellation counts at its full order value.")
+
+
+def page_whatif():
+    style.header("What if", f"Replay 2026 with different decisions and see what they would have been worth. Viewing as **{role}**.")
+    whatif_body()
 
 
 SQL_EXAMPLES = {
@@ -1127,15 +1352,19 @@ q -> inj -> lib; lib -> val [label="match"]; lib -> llm [label="no match"]; llm 
 
 
 PAGES = {"ask": st.Page(page_ask, title="Ask your data", icon=":material/forum:", default=True),
+         "board": st.Page(page_board, url_path="my-board", title="My board" + (f" ({len(ss.board)})" if ss.board else ""), icon=":material/space_dashboard:"),
+         "whatif": st.Page(page_whatif, url_path="what-if", title="What if", icon=":material/tune:"),
          "insights": st.Page(page_insights, url_path="insights", title="Insights", icon=":material/lightbulb:"),
          "analyst": st.Page(page_analyst, url_path="ai-analyst", title="AI analyst", icon=":material/auto_awesome:"),
          "upload": st.Page(page_upload, url_path="your-data", title="Your data", icon=":material/upload_file:")}
 nav = st.navigation({
     "Analyse": [
         PAGES["ask"],
+        PAGES["board"],
         PAGES["analyst"],
-        PAGES["upload"],
         PAGES["insights"],
+        PAGES["whatif"],
+        PAGES["upload"],
         st.Page(page_dashboard, url_path="dashboard", title="Dashboard", icon=":material/bar_chart:"),
     ],
     "Trust": [
@@ -1148,7 +1377,7 @@ nav = st.navigation({
         st.Page(page_snowflake, url_path="snowflake", title="Snowflake", icon=":material/ac_unit:"),
         st.Page(page_about, url_path="how-it-works", title="How it works", icon=":material/info:"),
     ],
-})
+}, expanded=True)  # otherwise a long menu hides the last pages behind "View more"
 survive_outage(nav.run)()
 if API_KEY:
     ai_count.caption(f"{MODEL} · {ss.ai_calls} of {SESSION_AI_LIMIT} AI calls used")
