@@ -23,6 +23,7 @@ def app():
 def test_every_vetted_question_renders(app, role):
     app.selectbox(key="role").set_value(role).run()
     for item in LIBRARY:
+        app.session_state["history"] = []
         app.chat_input[0].set_value(item["q"]).run()
         assert not app.exception, item["q"]
         question, asked_as, res = app.session_state["history"][0]
@@ -103,3 +104,49 @@ def test_ai_outage_falls_back(monkeypatch):
     assert res["blocked"] and res["suggest"]
     res = ask_ai(monkeypatch, sql_reply(GOOD), ("max_tokens", ""))
     assert not res["blocked"]
+
+
+# ---------- every page, in every role ----------
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("path", ["your-data", "insights", "dashboard", "compare-roles", "sql-lab", "quality", "governance",
+                                  "snowflake", "how-it-works"])
+def test_page_renders(path, role):
+    from streamlit.util import calc_hash as calc_md5
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["role"] = role
+    at._page_hash = calc_md5(path)
+    at.run()
+    assert not at.exception
+    assert at.title[0].value != "Ask your data. Trust the answer."
+
+
+def open_page(path, **secrets):
+    at = AppTest.from_file(APP, default_timeout=60)
+    for k, v in secrets.items():
+        at.secrets[k] = v
+    from streamlit.util import calc_hash
+    at._page_hash = calc_hash(path)
+    return at.run()
+
+
+def test_upload_sample_explore_and_sql():
+    at = open_page("your-data")
+    next(b for b in at.button if "sample" in b.label).click().run()
+    assert not at.exception and at.metric[0].value == "60"
+    for how in ("Average", "Count"):
+        at.selectbox(key="up_how").set_value(how).run()
+        assert not at.exception and not at.error
+    at.selectbox(key="up_by").set_value("region").run()
+    assert not at.exception and not at.error
+    at.text_area(key="up_sql").set_value("SELECT * FROM orders").run()
+    assert "Refused" in at.error[0].value
+
+
+def test_ask_about_an_upload(monkeypatch):
+    client = FakeClaude(sql_reply("SELECT region, SUM(amount) AS total_amount FROM your_data GROUP BY region"))
+    monkeypatch.setattr("clarity.ai._client", lambda key: client)
+    at = open_page("your-data", ANTHROPIC_API_KEY="test")
+    next(b for b in at.button if "sample" in b.label).click().run()
+    at.chat_input(key="up_question").set_value("total by region").run()
+    assert not at.exception and not at.error
+    assert at.session_state["up_answer"][2][2] is None

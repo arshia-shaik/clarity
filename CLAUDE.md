@@ -16,9 +16,12 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 ```
 
 ## Architecture
-- `streamlit_app.py`: pages (Ask, Dashboard, Compare roles, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
+- `streamlit_app.py`: pages (Ask, Your data, Insights, Dashboard, Compare roles, SQL lab, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
 - `clarity/data.py`: generates synthetic data (seed 42) into in-memory DuckDB. Base tables in schema `base`; one schema of views per role (`exec`, `west`, `steward`) applies masking and row filters. `run_query()` sets the schema per request.
 - `clarity/semantic.py`: table and metric definitions, plus `LIBRARY` of vetted questions with reviewed SQL. `match_library()` routes questions.
+- `clarity/insights.py`: peer-comparison anomaly scan, plain-language explanations and the HTML briefing. No AI.
+- `clarity/upload.py`: visitor CSVs. Mask before loading; one in-memory DuckDB per session, never the shared one.
+- `clarity/style.py` and `.streamlit/config.toml`: look and feel. Prefer theme options over CSS; check light and dark.
 - `clarity/charts.py`: Altair charts and `table()` formatting. Use these rather than `st.bar_chart` / `st.line_chart`.
 - `clarity/guard.py`: deterministic guardrails. `validate_sql()` uses sqlglot: one SELECT, tables in `ALLOWED_TABLES`, no schema-qualified tables, blocked functions, PII columns, adds `LIMIT`. `grounding_check()` verifies numbers in AI summaries.
 - `clarity/ai.py`: Claude calls (SQL as JSON, and summaries). Model from secrets `CLAUDE_MODEL`.
@@ -34,7 +37,7 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 - **Use metric definitions from `METRICS`**; revenue is completed orders only.
 - **No real data, no secrets in git.** `secrets.toml` and keys are git-ignored.
 - Use `width="stretch"` instead of the deprecated `use_container_width`.
-- Keep the UI plain and readable; teal `#1f6f78` is the accent colour.
+- Keep the UI polished and readable; teal `#1f6f78` is the accent colour (`#4fb3bf` in dark mode).
 
 ## Good next tasks
 1. Persist the audit log to a DuckDB table (and a Snowflake table in live mode).

@@ -1,10 +1,49 @@
 [theme]
-base = "light"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap, monospace"
+headingFontWeights = [800, 700, 700, 600]
+headingFontSizes = ["2.1rem", "1.5rem", "1.25rem", "1.15rem"]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+baseRadius = "12px"
+buttonRadius = "12px"
+showWidgetBorder = true
+
+[theme.light]
 primaryColor = "#1f6f78"
-backgroundColor = "#fbfaf8"
-secondaryBackgroundColor = "#eef3f3"
-textColor = "#22262e"
-font = "sans serif"
+backgroundColor = "#f6f8f8"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#17252a"
+borderColor = "#dfe7e8"
+dataframeHeaderBackgroundColor = "#eef4f4"
+codeBackgroundColor = "#eef4f4"
+chartCategoricalColors = ["#1f6f78", "#c2573a"]
+
+[theme.dark]
+primaryColor = "#4fb3bf"
+backgroundColor = "#0d1719"
+secondaryBackgroundColor = "#152427"
+textColor = "#e6eff0"
+borderColor = "#263a3e"
+dataframeHeaderBackgroundColor = "#1a2d31"
+codeBackgroundColor = "#15262a"
+chartCategoricalColors = ["#4fb3bf", "#e58467"]
+
+[theme.sidebar]
+primaryColor = "#6cc9d3"
+backgroundColor = "#0f3239"
+secondaryBackgroundColor = "#184750"
+textColor = "#eaf4f5"
+borderColor = "#2a5a63"
+blueBackgroundColor = "#1b4f59"
+blueTextColor = "#a9e4ea"
+greenBackgroundColor = "#1b5247"
+greenTextColor = "#a6e8cd"
 
 [server]
 headless = true
+maxUploadSize = 20
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "viewer"

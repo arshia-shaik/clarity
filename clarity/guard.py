@@ -50,7 +50,7 @@ class SQLRejected(Exception):
     pass
 
 
-def validate_sql(sql, allow_pii):
+def validate_sql(sql, allow_pii, allowed=frozenset(ALLOWED_TABLES)):
     """Return a safe, row-limited SQL string, or raise SQLRejected with a plain-English reason."""
     if BLOCKED_SQL_WORDS.search(sql):
         raise SQLRejected(f"Uses a blocked keyword or function: “{BLOCKED_SQL_WORDS.search(sql).group(0)}”.")
@@ -80,8 +80,8 @@ def validate_sql(sql, allow_pii):
             raise SQLRejected(f"Schema-qualified table “{t.sql()}” is not allowed; use the governed views.")
         if name in cte_names:
             continue
-        if name not in ALLOWED_TABLES:
-            raise SQLRejected(f"Table “{name}” is not in the approved list ({', '.join(sorted(ALLOWED_TABLES))}).")
+        if name not in allowed:
+            raise SQLRejected(f"Table “{name}” is not in the approved list ({', '.join(sorted(allowed))}).")
         used.add(name)
     if not used:
         raise SQLRejected("The query doesn't read any approved table.")

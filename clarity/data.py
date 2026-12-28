@@ -5,6 +5,7 @@ Each role gets its own schema of views (customers, products, orders) that apply
 masking and row-level filters, the same way Snowflake masking and row access
 policies would.
 """
+import threading
 from datetime import date, timedelta
 
 import duckdb
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 SEED = 42
+QUERY_TIMEOUT = 5  # seconds
 START = date(2026, 1, 1)
 END = date(2026, 12, 27)
 
@@ -92,6 +94,23 @@ def _generate():
     return cust, prod, ords
 
 
+def harden(con):
+    con.execute("SET memory_limit = '512MB'")
+    con.execute("SET temp_directory = ''")
+    con.execute("SET enable_external_access = false")
+
+
+def run_timed(cur, sql):
+    """Run on this cursor, then close it. A query past the time limit is interrupted."""
+    timer = threading.Timer(QUERY_TIMEOUT, cur.interrupt)
+    timer.start()
+    try:
+        return cur.execute(sql).fetchdf()
+    finally:
+        timer.cancel()
+        cur.close()
+
+
 def build_database():
     cust, prod, ords = _generate()
     con = duckdb.connect(":memory:")
@@ -122,7 +141,7 @@ def build_database():
         else:
             con.execute(f"CREATE VIEW {s}.orders AS SELECT * FROM base.orders_clean")
     # Defence in depth: the engine itself can't read files or the network
-    con.execute("SET enable_external_access = false")
+    harden(con)
     return con
 
 
@@ -130,9 +149,7 @@ def run_query(con, sql, role):
     """Run SQL as a role: a fresh cursor whose default schema is that role's governed views."""
     cur = con.cursor()
     cur.execute(f"SET schema = '{ROLES[role]['schema']}'")
-    df = cur.execute(sql).fetchdf()
-    cur.close()
-    return df
+    return run_timed(cur, sql)
 
 
 def quality_report(con):

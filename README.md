@@ -4,10 +4,14 @@ Ask a business question in plain English and get a chart, a short summary and th
 
 **Live demo:** _add your Streamlit Community Cloud link here_
 
+[![tests](https://github.com/arshia-shaik/clarity/actions/workflows/tests.yml/badge.svg)](https://github.com/arshia-shaik/clarity/actions/workflows/tests.yml)
+
 ![Ask your data](docs/screenshot.png)
 
-| Interactive dashboard | One query, three roles |
+| Finds problems by itself | Bring your own CSV |
 |---|---|
+| ![Insights](docs/insights.png) | ![Your data](docs/your-data.png) |
+| **Interactive dashboard, light and dark** | **One query, three roles** |
 | ![Dashboard](docs/dashboard.png) | ![Compare roles](docs/compare-roles.png) |
 
 ## Why
@@ -19,6 +23,9 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 ## Features
 
 - **Ask your data:** plain-English questions → chart, answer, SQL, CSV download.
+- **Your data:** upload a CSV and get typed columns, a quality report, automatic masking of likely personal details, a chart builder and guarded SQL. Each file lives in its own in-memory database for one session.
+- **Insights:** a significance test flags regions, categories, channels or segments that move differently from their peers, explains the movement, and exports a one-page briefing.
+- **SQL lab:** write any SQL, or load an attack, and see what the guardrail decides.
 - **Why you can trust this:** every answer shows the SQL, the tables, the business definitions applied, the role in effect, and a step-by-step trace.
 - **Semantic layer:** metrics like Revenue and Return rate are defined once, so every answer uses the same definitions.
 - **Role-based governance:** Executive (all regions, emails masked), Regional analyst West (row-level filter, masked), Data steward (sees PII). The same question returns different, governed results.
@@ -26,7 +33,7 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 - **Fact-checked AI summaries:** an AI summary is discarded if any number in it isn't in the query result.
 - **No AI when it isn't needed:** a vetted question library answers common questions with reviewed SQL: free, instant and repeatable. Works with no API key.
 - **Precise matching:** a reviewed query only answers a question if it covers every filter in it. "Revenue by region in March" never gets the full-year figure; the app offers the closest reviewed questions instead.
-- **Interactive dashboard:** period, category and channel filters, period-over-period KPIs with sparklines, and click-to-drill by region.
+- **Interactive dashboard:** period, category and channel filters, KPIs against the previous period, a calendar heatmap, and click-to-drill by region.
 - **Compare roles:** the same SQL run side by side as all three roles.
 - **Data quality:** duplicates, missing regions, referential integrity, ranges, accepted values; answers warn when an issue affects them.
 - **Governance and cost:** session audit log, AI call budget, cache, token counts.
@@ -62,6 +69,9 @@ clarity/data.py           # synthetic data + governed DuckDB views per role + qu
 clarity/semantic.py       # tables, metric definitions, vetted question library
 clarity/guard.py          # injection, redaction, SQL validation, summary fact-check
 clarity/ai.py             # Claude: SQL generation and summaries
+clarity/insights.py       # anomaly scan, explanations, HTML briefing
+clarity/upload.py         # bring-your-own CSV: cleaning, masking, isolation
+clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
 clarity/snowflake_io.py   # optional live Snowflake connection
 tests/                    # attack cases, every vetted query per role, headless app runs
@@ -92,7 +102,7 @@ Covers SQL attack cases, every vetted query under every role, and the running ap
 
 ## Streamlit features used
 
-`st.navigation` sections · `st.fragment` for partial reruns · Altair click selections with `on_select` · `st.metric` sparklines · `st.pills` and `st.segmented_control` · `st.chat_input` · button callbacks and session state · `st.cache_resource` · `column_config` · `AppTest`
+Light and dark themes with custom fonts in `config.toml` · `st.navigation` sections · `st.file_uploader` · `st.status` live steps · `st.tabs` · `st.cache_data` per role · `st.fragment` for partial reruns · Altair click selections with `on_select` · `st.metric` sparklines · `st.pills` and `st.segmented_control` · `st.chat_input` · button callbacks and session state · `st.cache_resource` · `column_config` · `AppTest`
 
 ## Deploy (Streamlit Community Cloud, free)
 
@@ -113,9 +123,16 @@ Covers SQL attack cases, every vetted query under every role, and the running ap
 4. Add the `[snowflake]` section to secrets with your account identifier and the contents of `rsa_key.p8`.
 5. In the app, open **Snowflake → Test the connection**, then switch the sidebar engine to **Snowflake (live)**.
 
+## Running it for real users
+
+In place: a 5-second limit on every query, a memory cap, no file or network access from the database, upload size limits, per-session isolation of uploads, errors logged but not shown to visitors, an AI call budget, and tests on every push.
+
+Needed before real company data goes in: a real login. The role picker is a demo control, so anyone can choose any role. Streamlit's `st.login` (OpenID Connect) would map each signed-in person to a role. Also a persistent audit log and a private deployment.
+
 ## Limitations
 
-- All data is synthetic.
+- The demo data is synthetic.
+- Personal-detail detection in uploads is pattern-based and can miss things.
 - The Snowflake script generates its own data, so numbers differ from the demo.
 - Regex redaction is pattern-based, not a named-entity model.
 - Question matching is keyword-based. It recognises a fixed list of filters and dimensions, so unusual phrasing can still be missed.
