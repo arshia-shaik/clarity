@@ -1,6 +1,7 @@
 """The AI path: Claude writes SQL and a short summary. Everything it returns is checked in code."""
 import hashlib
 import json
+import re
 
 import pandas as pd
 
@@ -97,6 +98,7 @@ How to answer, once you have the evidence:
 - Lead with the answer in one bold sentence. Then up to three short bullets of evidence. Then one line starting
   "Next step:" with a practical recommendation.
 - Quote only numbers that appear in your results, with their sign: write "changed by -40.8%", not "fell 41%".
+- Call a number flat or unchanged only if it moved by less than 2%.
 - Say so plainly if the data can't explain the cause. Never guess a reason and present it as fact.
 - No headings, no tables, no SQL in the answer.
 
@@ -131,6 +133,13 @@ def for_model(df, rows=60):
     return _email.sub("[hidden]", shown.to_csv(index=False)) + note
 
 
+def drop_preamble(text):
+    """Remove a reply to the fact-check ("You're right, ...") written above the bold lead sentence."""
+    first, _, rest = text.partition("\n\n")
+    chatter = re.match(r"(you're right|you are right|good catch|apolog|sorry|thanks|understood)", first.replace("\u2019", "'"), re.I)
+    return rest.strip() if chatter and rest.strip() else text
+
+
 def investigate(api_key, model, question, history, run, spend, on_step=lambda step: None, context=None):
     """Let Claude explore with run_sql until it can answer.
 
@@ -151,7 +160,9 @@ def investigate(api_key, model, question, history, run, spend, on_step=lambda st
         r = client.messages.create(
             model=model, max_tokens=8000, system=system, tools=[RUN_SQL], messages=messages,
             output_config={"effort": "medium"}, cache_control={"type": "ephemeral"})
-        tokens += r.usage.input_tokens + r.usage.output_tokens
+        # input_tokens leaves out the cached part of the prompt
+        tokens += (r.usage.input_tokens + r.usage.output_tokens + (getattr(r.usage, "cache_read_input_tokens", 0) or 0)
+                   + (getattr(r.usage, "cache_creation_input_tokens", 0) or 0))
         messages.append({"role": "assistant", "content": r.content})
         if r.stop_reason == "tool_use":
             results = []
@@ -175,10 +186,11 @@ def investigate(api_key, model, question, history, run, spend, on_step=lambda st
             unsupported = set(grounding_check(text, df)[1])
             bad = [n for n in bad if n in unsupported]
         if not bad:
-            return text, steps, tokens, []
+            return drop_preamble(text) if corrected else text, steps, tokens, []
         if corrected:
             return None, steps, tokens, bad
         corrected = True
-        messages.append({"role": "user", "content": f"These numbers aren't in any query result: {', '.join(bad)}. "
-                         "Rewrite the answer using only numbers from the results, or run a query that calculates them."})
+        messages.append({"role": "user", "content": f"Automatic check, not the user: these numbers aren't in any query result: {', '.join(bad)}. "
+                         "Use only numbers from the results, or run a query that calculates them. Then write the complete final answer in "
+                         "the same format, starting with the bold sentence. The user never saw your draft, so don't mention it or this check."})
     return None, steps, tokens, []

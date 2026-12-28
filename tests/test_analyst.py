@@ -93,3 +93,21 @@ def test_page_without_a_key():
     at._page_hash = calc_hash("ai-analyst")
     at.run()
     assert not at.exception and "API key" in at.info[0].value
+
+
+def test_answer_is_shown_once_without_the_correction_chatter(monkeypatch):
+    fixed = "You're right, that number was wrong. Here it is again.\n\n**Web leads.**\n\n- The rest trail.\n\n**Next step:** Look closer."
+    at, turn, _ = ask(monkeypatch, query(REVENUE), say("Web made $987,654,321."), say(fixed))
+    assert turn["answer"].startswith("**Web leads.**") and "- The rest trail." in turn["answer"]
+    assert sum("Web leads" in m.value for m in at.markdown) == 1
+    at.run()
+    assert sum("Web leads" in m.value for m in at.markdown) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "Web leads.\n\n- The rest trail.\n\n**Next step:** Look closer.",
+    "Web leads.\n\n**The rest trail.**",
+    "**Web leads.**\n\n**Next step:** Look closer.",
+])
+def test_nothing_else_is_trimmed(text):
+    assert ai.drop_preamble(text) == text

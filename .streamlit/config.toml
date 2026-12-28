@@ -1,3 +1,6 @@
+[runner]
+magicEnabled = false  # otherwise a bare expression in the code is printed on the page
+
 [theme]
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap, sans-serif"
 codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap, monospace"

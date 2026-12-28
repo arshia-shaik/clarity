@@ -723,7 +723,10 @@ def show_turn(n, turn, animate=False):
         if turn["answer"]:
             text = turn["answer"].replace("$", chr(92) + "$")
             # The text is complete and fact-checked before any of it is shown
-            st.write_stream(w + " " for w in text.split(" ")) if animate else st.markdown(text)
+            if animate:
+                st.write_stream(w + " " for w in text.split(" "))
+            else:
+                st.markdown(text)
             with st.container(horizontal=True):
                 st.badge("Every number found in the results", icon=":material/verified:", color="green")
                 st.badge(f"{len(turn['steps'])} queries", icon=":material/database:", color="blue")
