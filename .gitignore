@@ -8,3 +8,5 @@ __pycache__/
 .gstack/
 # Private interview notes
 DEMO_SCRIPT.md
+
+snowflake/setup_ready.sql

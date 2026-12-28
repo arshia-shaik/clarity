@@ -50,8 +50,8 @@ class SQLRejected(Exception):
     pass
 
 
-def validate_sql(sql, allow_pii, allowed=frozenset(ALLOWED_TABLES)):
-    """Return a safe, row-limited SQL string, or raise SQLRejected with a plain-English reason."""
+def validate_sql(sql, allow_pii, allowed=frozenset(ALLOWED_TABLES), dialect="duckdb"):
+    """Return a safe, row-limited SQL string for the target engine, or raise SQLRejected with a plain-English reason."""
     if BLOCKED_SQL_WORDS.search(sql):
         raise SQLRejected(f"Uses a blocked keyword or function: “{BLOCKED_SQL_WORDS.search(sql).group(0)}”.")
     try:
@@ -96,7 +96,7 @@ def validate_sql(sql, allow_pii, allowed=frozenset(ALLOWED_TABLES)):
     n = limit.expression if isinstance(limit, exp.Limit) else None
     if not (isinstance(n, exp.Literal) and n.is_int and int(n.name) <= MAX_ROWS):
         tree = tree.limit(MAX_ROWS)
-    return tree.sql(dialect="duckdb", pretty=True), sorted(used)
+    return tree.sql(dialect=dialect, pretty=True), sorted(used)
 
 
 _num = re.compile(r"(?<![\w.])[-+]?\$?\d[\d,]*(?:\.\d+)?\s?(?:%|k|K|m|M|million|thousand)?")

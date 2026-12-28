@@ -23,6 +23,7 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 ## Features
 
 - **Ask your data:** plain-English questions → chart, answer, SQL, CSV download.
+- **AI analyst:** ask *why*. Claude plans several queries, each one passes the same guardrails, and the answer is withheld if it contains a number the results don't.
 - **Your data:** upload a CSV and get typed columns, a quality report, automatic masking of likely personal details, a chart builder and guarded SQL. Each file lives in its own in-memory database for one session.
 - **Insights:** a significance test flags regions, categories, channels or segments that move differently from their peers, explains the movement, and exports a one-page briefing.
 - **SQL lab:** write any SQL, or load an attack, and see what the guardrail decides.
@@ -55,7 +56,7 @@ Question
 | Layer | Demo (DuckDB) | Snowflake |
 |---|---|---|
 | Raw data | `base.*` tables | `CLARITY.RAW` |
-| Clean layer (dedupe) | `base.orders_clean` view | Dynamic table with `QUALIFY` |
+| Clean layer (dedupe) | `base.orders_clean` view | `RAW.ORDERS_CLEAN` dynamic table with `QUALIFY` |
 | Per-role access | One schema of views per role | Masking + row access policies on `CURRENT_ROLE()` |
 | Roles | Sidebar selector | `CLARITY_EXEC`, `CLARITY_WEST`, `CLARITY_STEWARD` |
 | App login | n/a | Service user, key-pair auth |
@@ -75,7 +76,9 @@ clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
 clarity/snowflake_io.py   # optional live Snowflake connection
 tests/                    # attack cases, every vetted query per role, headless app runs
-snowflake/setup.sql       # Snowflake warehouse, data, roles, policies, service user
+setup_snowflake.py        # keys, data load and access checks for live mode
+snowflake/setup.sql       # Snowflake warehouse, tables, roles, policies, service user
+samples/                  # a messy CSV to try on the Your data page
 .streamlit/config.toml    # theme
 .streamlit/secrets.toml.example
 ```
@@ -111,17 +114,20 @@ Light and dark themes with custom fonts in `config.toml` · `st.navigation` sect
 3. **Advanced settings → Secrets:** paste your secrets (API key, optional Snowflake section).
 4. Deploy. Put the link at the top of this README.
 
+## Optional: switch on Claude
+
+Create a key at [platform.claude.com](https://platform.claude.com), set a monthly spend limit there, then add `ANTHROPIC_API_KEY` to the app's secrets. The app adds its own caps: 40 calls per visitor session and 300 a day across all visitors (`AI_CALL_LIMIT`, `AI_DAILY_LIMIT`).
+
 ## Optional: live Snowflake mode
 
-1. Start a Snowflake trial (Enterprise edition).
-2. Create a key pair on your machine:
-   ```bash
-   openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out rsa_key.p8 -nocrypt
-   openssl rsa -in rsa_key.p8 -pubout -out rsa_key.pub
-   ```
-3. Open `snowflake/setup.sql`, paste the contents of `rsa_key.pub` (without the BEGIN/END lines, on one line) into section 8, and run the whole script as ACCOUNTADMIN.
-4. Add the `[snowflake]` section to secrets with your account identifier and the contents of `rsa_key.p8`.
-5. In the app, open **Snowflake → Test the connection**, then switch the sidebar engine to **Snowflake (live)**.
+1. Start a Snowflake trial and choose the **Enterprise** edition (masking and row access policies need it).
+2. `python setup_snowflake.py keys MYORG-MYACCOUNT` creates a key pair, the app's secrets, and `snowflake/setup_ready.sql` with your public key filled in.
+3. Paste `setup_ready.sql` into a Snowsight SQL file and run all of it.
+4. `python setup_snowflake.py load` loads the demo data, then checks that every role sees exactly what it should.
+5. In Snowsight, run `REVOKE ROLE CLARITY_LOADER FROM USER CLARITY_APP;` so the app is read-only.
+6. Copy the `[snowflake]` section of `.streamlit/secrets.toml` into the deployed app's secrets.
+
+In the app, open **Snowflake → Prove it, live**, then switch the sidebar engine to **Snowflake (live)**.
 
 ## Running it for real users
 
@@ -133,7 +139,7 @@ Needed before real company data goes in: a real login. The role picker is a demo
 
 - The demo data is synthetic.
 - Personal-detail detection in uploads is pattern-based and can miss things.
-- The Snowflake script generates its own data, so numbers differ from the demo.
+- Live Snowflake mode is tested automatically against a stand-in, not a real account.
 - Regex redaction is pattern-based, not a named-entity model.
 - Question matching is keyword-based. It recognises a fixed list of filters and dimensions, so unusual phrasing can still be missed.
 - The injection check is deliberately strict: it refuses genuine questions containing words like "drop" or "update".

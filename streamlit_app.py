@@ -4,10 +4,12 @@ Ask a business question in plain English. Clarity answers with a chart, a short 
 and the exact SQL, inside guardrails: read-only SQL, approved tables, role-based masking
 and row-level filters, fact-checked summaries, and an audit log of every request.
 """
+import functools
 import logging
 import re
+import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -43,7 +45,8 @@ def secret(name, default=None):
 
 API_KEY = secret("ANTHROPIC_API_KEY")
 MODEL = secret("CLAUDE_MODEL", "claude-sonnet-5-5")
-DAILY_AI_LIMIT = int(secret("AI_CALL_LIMIT", 40))
+SESSION_AI_LIMIT = int(secret("AI_CALL_LIMIT", 40))
+DAILY_AI_LIMIT = int(secret("AI_DAILY_LIMIT", 300))  # across every visitor
 SF_READY = sf.configured(st.secrets)
 
 ss = st.session_state
@@ -51,6 +54,7 @@ ss.setdefault("audit", [])
 ss.setdefault("cache", {})
 ss.setdefault("ai_calls", 0)
 ss.setdefault("history", [])
+ss.setdefault("chat", [])
 
 
 def log(**row):
@@ -59,7 +63,30 @@ def log(**row):
     ss.audit.insert(0, row)
 
 
-@st.cache_resource(show_spinner="Connecting to Snowflake…")
+@st.cache_resource
+def ai_meter():
+    """One counter shared by every visitor, so a public link can't run up the bill."""
+    return {"day": None, "calls": 0, "lock": threading.Lock()}
+
+
+def ai_allowed():
+    m = ai_meter()
+    with m["lock"]:
+        used = m["calls"] if m["day"] == date.today() else 0
+    return ss.ai_calls < SESSION_AI_LIMIT and used < DAILY_AI_LIMIT
+
+
+def spend_ai():
+    m = ai_meter()
+    with m["lock"]:
+        if m["day"] != date.today():
+            m["day"], m["calls"] = date.today(), 0
+        m["calls"] += 1
+    ss.ai_calls += 1
+
+
+# Snowflake sessions expire after 4 idle hours, so reconnect before that
+@st.cache_resource(show_spinner="Connecting to Snowflake…", ttl=3 * 3600, validate=lambda c: not c.is_closed())
 def get_sf():
     return sf.connect(dict(st.secrets["snowflake"]))
 
@@ -74,16 +101,40 @@ with st.sidebar:
     st.divider()
     if API_KEY:
         st.badge("Claude connected", icon=":material/check:", color="green")
-        st.caption(f"`{MODEL}` · {ss.ai_calls} of {DAILY_AI_LIMIT} AI calls used")
+        ai_count = st.empty()  # filled in after the page runs, so it includes this run's calls
     else:
         st.badge("Library mode: no AI, no cost", icon=":material/verified:", color="blue")
         st.caption(f"{len(LIBRARY)} reviewed questions, answered without an API key.")
     st.caption("Demo data is synthetic.")
 
 
+def on_snowflake():
+    return engine.startswith("Snowflake")
+
+
+def survive_outage(fn):
+    """If Snowflake is unreachable, say so and point to the demo warehouse instead of failing."""
+    @functools.wraps(fn)
+    def wrapped():
+        try:
+            fn()
+        except Exception:
+            if not on_snowflake():
+                raise
+            logging.exception("Snowflake request failed")
+            st.error("Snowflake didn't respond. Switch the data engine in the sidebar to the demo warehouse, which always works.",
+                     icon=":material/cloud_off:")
+    return wrapped
+
+
+def check(sql, allow_pii):
+    """The safety check, writing SQL in the dialect of the engine in use."""
+    return guard.validate_sql(sql, allow_pii, dialect="snowflake" if on_snowflake() else "duckdb")
+
+
 def execute(sql, as_role=None):
     as_role = as_role or role
-    if engine.startswith("Snowflake"):
+    if on_snowflake():
         df = sf.run(get_sf(), sql, as_role)
     else:
         df = run_query(con, sql, as_role)
@@ -176,11 +227,11 @@ def answer(question, status=None):
             log(role=role, question=question, route="Library only", outcome="No match, AI not configured", rows=0, tokens=0, ms=int((time.time() - t0) * 1000))
             return {"blocked": True, "reason": "That question isn't in the vetted library, and open-ended AI isn't switched on for this demo. The closest reviewed questions are below.",
                     "suggest": suggest(clean_q), "trace": trace}
-        if ss.ai_calls >= DAILY_AI_LIMIT:
-            trace.append(("Budget", "Exceeded", f"{DAILY_AI_LIMIT} AI calls per session"))
+        if not ai_allowed():
+            trace.append(("Budget", "Exceeded", "The session or daily AI limit is reached"))
             log(role=role, question=question, route="AI", outcome="Refused: budget", rows=0, tokens=0, ms=int((time.time() - t0) * 1000))
-            return {"blocked": True, "reason": "The AI budget for this session is used up.", "suggest": suggest(clean_q), "trace": trace}
-        trace.append(("Budget", "OK", f"{ss.ai_calls}/{DAILY_AI_LIMIT} calls used"))
+            return {"blocked": True, "reason": "The AI budget is used up for now.", "suggest": suggest(clean_q), "trace": trace}
+        trace.append(("Budget", "OK", f"{ss.ai_calls}/{SESSION_AI_LIMIT} calls used"))
         key = ai.prompt_hash(role, MODEL, clean_q.lower().strip())
         if key in ss.cache:
             out = ss.cache[key]
@@ -188,7 +239,7 @@ def answer(question, status=None):
             route = "AI (cached)"
         else:
             trace.append(("Cache", "Miss", "Calling the model"))
-            ss.ai_calls += 1
+            spend_ai()
             try:
                 out, ti, to = ai.generate_sql(API_KEY, MODEL, clean_q)
             except Exception as e:
@@ -208,16 +259,16 @@ def answer(question, status=None):
 
     # SQL safety check (and one repair attempt for AI-written SQL)
     try:
-        sql, tables = guard.validate_sql(sql_raw, allow_pii)
+        sql, tables = check(sql_raw, allow_pii)
         trace.append(("SQL safety check", "Passed", "Read-only, approved tables, row limit applied"))
     except guard.SQLRejected as e:
-        if route.startswith("AI") and API_KEY and ss.ai_calls < DAILY_AI_LIMIT:
+        if route.startswith("AI") and API_KEY and ai_allowed():
             trace.append(("SQL safety check", "Rejected", f"{e} Asking the model to fix it once."))
             out, ti, to = ai.generate_sql(API_KEY, MODEL, clean_q, error=str(e))
-            ss.ai_calls += 1
+            spend_ai()
             tokens += ti + to
             try:
-                sql, tables = guard.validate_sql(out.get("sql") or "", allow_pii)
+                sql, tables = check(out.get("sql") or "", allow_pii)
                 trace.append(("SQL safety check (retry)", "Passed", "Repaired query is safe"))
                 explanation = out.get("explanation", explanation)
             except guard.SQLRejected as e2:
@@ -229,7 +280,7 @@ def answer(question, status=None):
             log(role=role, question=question, route=route, outcome=f"Refused: {e}", rows=0, tokens=tokens, ms=int((time.time() - t0) * 1000))
             return {"blocked": True, "reason": f"Refused by the safety check: {e}", "trace": trace, "sql": sql_raw}
 
-    if route == "AI":
+    if route == "AI" and not on_snowflake():  # cached SQL is in DuckDB form
         ss.cache[ai.prompt_hash(role, MODEL, clean_q.lower().strip())] = {"sql": sql, "explanation": explanation, "metrics_used": metrics, "assumptions": assumptions}
 
     try:
@@ -243,8 +294,8 @@ def answer(question, status=None):
 
     # Summary: deterministic always; AI summary only if it passes the number check
     summary, summary_note = plain_summary(df), "Written by code from the result."
-    if route.startswith("AI") and API_KEY and not df.empty and ss.ai_calls < DAILY_AI_LIMIT:
-        ss.ai_calls += 1
+    if route.startswith("AI") and API_KEY and not df.empty and ai_allowed():
+        spend_ai()
         try:
             text, ti, to = ai.summarize(API_KEY, MODEL, clean_q, df)
             tokens += ti + to
@@ -274,7 +325,7 @@ def answer(question, status=None):
     log(role=role, question=question, route=route, outcome="Answered", rows=len(df), tokens=tokens, ms=ms)
     return {"blocked": False, "df": df, "sql": sql, "tables": tables, "metrics": metrics, "route": route,
             "explanation": explanation, "assumptions": assumptions, "summary": summary,
-            "summary_note": summary_note, "warnings": warnings, "notes": notes, "chart": (item or {}).get("chart"), "trace": trace, "ms": ms, "tokens": tokens}
+            "summary_note": summary_note, "warnings": warnings, "notes": notes, "chart": (item or {}).get("chart"), "query_id": df.attrs.get("query_id"), "trace": trace, "ms": ms, "tokens": tokens}
 
 
 def show_trace(trace):
@@ -314,6 +365,8 @@ def show_result(i, question, asked_as, res):
             st.badge(f"{sum(step[1] not in BAD for step in res['trace'])} checks passed", icon=":material/shield:", color="blue")
             st.badge(asked_as, icon=":material/person:", color="gray")
             st.badge(f"{res['ms']} ms", icon=":material/timer:", color="gray")
+            if res.get("query_id"):
+                st.badge(f"Snowflake {res['query_id']}", icon=":material/ac_unit:", color="blue")
             if res["tokens"]:
                 st.badge(f"{res['tokens']:,} tokens", icon=":material/toll:", color="gray")
         st.markdown(f"**{res['summary']}**".replace("$", chr(92) + "$"))
@@ -530,9 +583,9 @@ def ask_upload(up, question):
     """AI question over an uploaded file: same injection check, redaction, budget and SQL check as everywhere else."""
     if guard.detect_injection(question):
         return question, "This looks like an attempt to override the rules, so it wasn't sent.", None
-    if ss.ai_calls >= DAILY_AI_LIMIT:
-        return question, "The AI budget for this session is used up.", None
-    ss.ai_calls += 1
+    if not ai_allowed():
+        return question, "The AI budget is used up for now.", None
+    spend_ai()
     try:
         out, *_ = ai.generate_sql(API_KEY, MODEL, guard.redact(question)[0], context=upload.context(up["df"], up["masked"]))
     except Exception:
@@ -596,6 +649,131 @@ def page_ask():
             st.button(q, key=f"attack{i}", type="tertiary", on_click=ask, args=(q,))
 
 
+ANALYST_IDEAS = ["Why did West revenue fall in October?", "Which customer segment is worth the most, and why?",
+                 "Where are we losing money to returns?"]
+FILE_IDEAS = ["What are the three most important things in this file?", "What changed over time, and what drove it?"]
+
+
+def run_for_analyst(sql):
+    """Personal details stay off limits to the AI in every role, even for a data steward."""
+    try:
+        safe, _ = check(sql, allow_pii=False)
+        return execute(safe), safe, None
+    except guard.SQLRejected as e:
+        return None, sql, f"Refused by the safety check: {e}"
+    except duckdb.InterruptException:
+        return None, sql, "Stopped: the query ran past the 5-second limit."
+    except Exception as e:
+        logging.info("Analyst query failed: %s", e)
+        return None, sql, f"The query failed: {str(e).splitlines()[0]}"
+
+
+def investigate(question, source, box):
+    """Runs one investigation, showing each query as it happens. Returns a chat turn."""
+    t0 = time.time()
+    if found := guard.detect_injection(question):
+        log(role=role, question=question, route="AI analyst", outcome="Refused: prompt injection", rows=0, tokens=0, ms=0)
+        return {"answer": None, "steps": [], "note": f"This looks like an attempt to override the rules (“{found}”), so nothing was sent."}
+    up = ss.get("upload") if source == "Your file" else None
+
+    def spend():
+        if not ai_allowed():
+            raise ai.BudgetExceeded
+        spend_ai()
+
+    def show(step):
+        ok = step["problem"] is None
+        box.update(label=step["purpose"])
+        box.markdown(f"{step_icon('Passed' if ok else 'Rejected')} **{step['purpose']}** · "
+                     + (f"{len(step['df']):,} rows" if ok else "refused, trying again"))
+
+    history = [(t["question"], t["answer"]) for t in ss.chat if t["answer"] and t["source"] == source][-4:]
+    steps, seen = [], lambda s: (steps.append(s), show(s))
+    tokens, note, answer_text = 0, None, None
+    try:
+        answer_text, _, tokens, bad = ai.investigate(
+            API_KEY, MODEL, guard.redact(question)[0], history,
+            (lambda sql: run_upload(up, sql)) if up else run_for_analyst, spend, seen,
+            upload.context(up["df"], up["masked"]) if up else None)
+        if answer_text is None:
+            note = ("The written answer was withheld because these numbers weren't in the data: " + ", ".join(bad) + ". The query results are below."
+                    if bad else "Claude ran out of steps before reaching an answer. The query results are below.")
+    except ai.BudgetExceeded:
+        note = "The AI budget is used up for now. Reviewed questions still work."
+    except Exception:
+        logging.exception("Investigation failed")
+        note = "The AI service didn't respond. Please try again, or use a reviewed question."
+    ms = int((time.time() - t0) * 1000)
+    log(role=role, question=question, route="AI analyst", outcome="Answered" if answer_text else "No answer",
+        rows=sum(len(s["df"]) for s in steps if s["df"] is not None), tokens=tokens, ms=ms)
+    return {"answer": answer_text, "steps": steps, "note": note, "tokens": tokens, "ms": ms}
+
+
+def show_question(question):
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(question.replace("$", chr(92) + "$"))
+
+
+def show_turn(n, turn, animate=False):
+    if not animate:  # a new question is already on screen
+        show_question(turn["question"])
+    with st.chat_message("assistant", avatar=":material/auto_awesome:"):
+        if turn["note"]:
+            st.warning(turn["note"], icon=":material/info:")
+        if turn["answer"]:
+            text = turn["answer"].replace("$", chr(92) + "$")
+            # The text is complete and fact-checked before any of it is shown
+            st.write_stream(w + " " for w in text.split(" ")) if animate else st.markdown(text)
+            with st.container(horizontal=True):
+                st.badge("Every number found in the results", icon=":material/verified:", color="green")
+                st.badge(f"{len(turn['steps'])} queries", icon=":material/database:", color="blue")
+                st.badge(f"{turn['ms'] / 1000:.0f} s", icon=":material/timer:", color="gray")
+                st.badge(f"{turn['tokens']:,} tokens", icon=":material/toll:", color="gray")
+        if turn["steps"]:
+            with st.expander("The evidence", icon=":material/fact_check:", expanded=turn["answer"] is None):
+                for i, (tab, step) in enumerate(zip(st.tabs([f"{i + 1}. {s['purpose'][:40]}" for i, s in enumerate(turn["steps"])]), turn["steps"])):
+                    with tab:
+                        show_upload_result((step["df"], step["sql"], step["problem"]), f"chat{n}_{i}")
+
+
+def page_analyst():
+    style.header("AI analyst", "Ask why, not just what. Claude plans its own queries, every one goes through the guardrails, "
+                               "and the answer is checked against the results before you see it.")
+    if not API_KEY:
+        st.info("The AI analyst needs an Anthropic API key, which isn't switched on here. Insights finds and explains unusual movements without one.",
+                icon=":material/key:")
+        st.page_link(PAGES["insights"], label="Open Insights", icon=":material/lightbulb:")
+        return
+    has_file = "df" in ss.get("upload", {})
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        source = "Warehouse"
+        if has_file:
+            source = st.segmented_control("Data", ["Warehouse", "Your file"], default="Warehouse", key="chat_source") or "Warehouse"
+        else:
+            st.page_link(PAGES["upload"], label="Upload a CSV to ask about your own data", icon=":material/upload_file:")
+        if ss.chat:
+            st.button("New conversation", icon=":material/add_comment:", on_click=ss.chat.clear)
+    if source == "Your file":
+        st.caption(f"Working on **{ss.upload['name'].replace('*', '')}**. Claude sees column names and query results, never masked values.")
+    for n, turn in enumerate(ss.chat):
+        show_turn(n, turn)
+    typed = st.chat_input("Ask why something happened…", key="chat_input")
+    ideas = st.empty()
+    if not ss.chat:
+        box = ideas.container()
+        for i, idea in enumerate(FILE_IDEAS if source == "Your file" else ANALYST_IDEAS):
+            if box.button(idea, key=f"idea{i}_{source}", icon=":material/auto_awesome:"):
+                typed = idea
+    if typed:
+        ideas.empty()
+        show_question(typed)
+        with st.status("Planning the investigation…", expanded=True) as box:
+            turn = {"question": typed, "source": source, **investigate(typed, source, box)}
+            box.update(label=f"Ran {len(turn['steps'])} queries", state="complete", expanded=False)
+        ss.chat.append(turn)
+        show_turn(len(ss.chat) - 1, turn, animate=True)
+
+
 SQL_EXAMPLES = {
     "A valid query": "SELECT channel, COUNT(*) AS orders\nFROM orders\nWHERE status = 'completed'\nGROUP BY channel\nORDER BY orders DESC",
     "Delete data": "DROP TABLE orders",
@@ -624,7 +802,7 @@ def page_lab():
     with right.container(border=True, key="card_lab_out"):
         st.markdown("**What the guardrail decided**")
         try:
-            safe, tables = guard.validate_sql(sql_in, ROLES[role]["pii"])
+            safe, tables = check(sql_in, ROLES[role]["pii"])
         except guard.SQLRejected as e:
             st.error(f"**Refused.** {e}", icon=":material/block:")
             st.caption("Nothing reached the warehouse. The query is parsed into a syntax tree and checked by plain code, with no AI involved.")
@@ -650,10 +828,11 @@ PERIODS = {"4 wks": 28, "12 wks": 84, "2026": None}
 
 def governed(sql):
     """Dashboard queries go through the same safety check as everyone else's."""
-    return execute(guard.validate_sql(sql, allow_pii=False)[0])
+    return execute(check(sql, allow_pii=False)[0])
 
 
 @st.fragment
+@survive_outage
 def dashboard_body():
     """A fragment: changing a filter re-runs only this function, not the whole app."""
     f1, f2, f3 = st.columns([5, 9, 5])
@@ -774,7 +953,7 @@ def page_compare():
             with st.container(horizontal=True):
                 st.badge(f"{cfg['region']} only" if cfg["region"] else "All regions", color="orange" if cfg["region"] else "green")
                 st.badge("Emails visible" if cfg["pii"] else "Emails masked", color="green" if cfg["pii"] else "orange")
-            sql, _ = guard.validate_sql(item["sql"], cfg["pii"] or item.get("pii_ok", False))
+            sql, _ = check(item["sql"], cfg["pii"] or item.get("pii_ok", False))
             df = execute(sql, name)
             # Governed columns first, so the difference is visible without scrolling
             charts.table(df[[c for c in ("email", "region") if c in df] + [c for c in df if c not in ("email", "region")]])
@@ -843,16 +1022,21 @@ def page_snowflake():
 
     st.subheader("Live connection")
     if SF_READY:
-        if st.button("Test the Snowflake connection"):
+        if st.button("Prove it, live", type="primary", icon=":material/ac_unit:"):
             try:
-                cur = get_sf().cursor()
-                cur.execute("SELECT CURRENT_ACCOUNT(), CURRENT_USER(), CURRENT_WAREHOUSE(), CURRENT_DATABASE()")
-                st.success("Connected: " + " · ".join(str(x) for x in cur.fetchone()))
-                cur.close()
+                with st.spinner("Asking Snowflake as each role…"):
+                    proof = [sf.prove(get_sf(), r) for r in ROLES]
+                ids = [p.attrs["query_id"] for p in proof]
+                table = pd.concat(proof, ignore_index=True)
+                table.columns = [c.lower() for c in table.columns]
+                table["query_id"] = ids
+                charts.table(table)
+                st.success("The same query ran three times. Snowflake's own row access and masking policies produced the differences. "
+                           "Paste a query ID into Snowsight's Query History to see it there.", icon=":material/verified_user:")
             except Exception as e:
                 logging.exception("Snowflake connection failed")
                 st.error(f"Connection failed ({type(e).__name__}). Details are in the app log.")
-        st.caption("Switch the sidebar engine to Snowflake (live) and every question runs there, under the matching Snowflake role.")
+        st.caption("Switch the sidebar engine to Snowflake (live) and every page runs there, under the matching Snowflake role.")
     else:
         st.info("Not connected. Add a [snowflake] section to the app's secrets (see README) to run every question live on Snowflake.")
 
@@ -889,11 +1073,14 @@ q -> inj -> lib; lib -> val [label="match"]; lib -> llm [label="no match"]; llm 
                 "Hosted on Streamlit Community Cloud. All data is synthetic.")
 
 
-PAGES = {"insights": st.Page(page_insights, url_path="insights", title="Insights", icon=":material/lightbulb:")}
+PAGES = {"insights": st.Page(page_insights, url_path="insights", title="Insights", icon=":material/lightbulb:"),
+         "analyst": st.Page(page_analyst, url_path="ai-analyst", title="AI analyst", icon=":material/auto_awesome:"),
+         "upload": st.Page(page_upload, url_path="your-data", title="Your data", icon=":material/upload_file:")}
 nav = st.navigation({
     "Analyse": [
         st.Page(page_ask, title="Ask your data", icon=":material/forum:", default=True),
-        st.Page(page_upload, url_path="your-data", title="Your data", icon=":material/upload_file:"),
+        PAGES["analyst"],
+        PAGES["upload"],
         PAGES["insights"],
         st.Page(page_dashboard, url_path="dashboard", title="Dashboard", icon=":material/bar_chart:"),
     ],
@@ -908,4 +1095,6 @@ nav = st.navigation({
         st.Page(page_about, url_path="how-it-works", title="How it works", icon=":material/info:"),
     ],
 })
-nav.run()
+survive_outage(nav.run)()
+if API_KEY:
+    ai_count.caption(f"{MODEL} · {ss.ai_calls} of {SESSION_AI_LIMIT} AI calls used")

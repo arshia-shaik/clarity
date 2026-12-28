@@ -16,7 +16,7 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 ```
 
 ## Architecture
-- `streamlit_app.py`: pages (Ask, Your data, Insights, Dashboard, Compare roles, SQL lab, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
+- `streamlit_app.py`: pages (Ask, AI analyst, Your data, Insights, Dashboard, Compare roles, SQL lab, Data quality, Governance & cost, Snowflake, How it works) and `answer()`, the request pipeline.
 - `clarity/data.py`: generates synthetic data (seed 42) into in-memory DuckDB. Base tables in schema `base`; one schema of views per role (`exec`, `west`, `steward`) applies masking and row filters. `run_query()` sets the schema per request.
 - `clarity/semantic.py`: table and metric definitions, plus `LIBRARY` of vetted questions with reviewed SQL. `match_library()` routes questions.
 - `clarity/insights.py`: peer-comparison anomaly scan, plain-language explanations and the HTML briefing. No AI.
@@ -24,8 +24,9 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 - `clarity/style.py` and `.streamlit/config.toml`: look and feel. Prefer theme options over CSS; check light and dark.
 - `clarity/charts.py`: Altair charts and `table()` formatting. Use these rather than `st.bar_chart` / `st.line_chart`.
 - `clarity/guard.py`: deterministic guardrails. `validate_sql()` uses sqlglot: one SELECT, tables in `ALLOWED_TABLES`, no schema-qualified tables, blocked functions, PII columns, adds `LIMIT`. `grounding_check()` verifies numbers in AI summaries.
-- `clarity/ai.py`: Claude calls (SQL as JSON, and summaries). Model from secrets `CLAUDE_MODEL`.
+- `clarity/ai.py`: Claude calls (SQL as JSON, summaries, and `investigate()`, the analyst's tool loop). Use `for_model()` for any data sent to Claude. Every call goes through `spend_ai()`. Model from secrets `CLAUDE_MODEL`.
 - `clarity/snowflake_io.py`: optional live Snowflake via key-pair auth; `USE ROLE` per request.
+- `setup_snowflake.py`: creates keys, loads the demo data into Snowflake and checks each role.
 - `snowflake/setup.sql`: Snowflake objects, roles, masking and row access policies.
 
 ## Rules for changes
