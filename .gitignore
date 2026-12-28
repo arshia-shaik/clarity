@@ -1,0 +1,10 @@
+.streamlit/secrets.toml
+__pycache__/
+*.p8
+*.pub
+.venv/
+.gstack/
+.pytest_cache/
+.gstack/
+# Private interview notes
+DEMO_SCRIPT.md

@@ -1,0 +1,9 @@
+streamlit>=1.69,<2
+altair>=5.5,<7
+duckdb>=1.1,<3
+pandas>=2.2,<4
+numpy>=1.26,<3
+sqlglot>=25,<31
+anthropic>=2.25,<3
+snowflake-connector-python[pandas]>=3.12
+cryptography>=42
