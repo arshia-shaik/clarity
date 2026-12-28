@@ -90,6 +90,25 @@ def test_board_on_snowflake(snowflake):  # noqa: F811
     assert not at.exception and not at.error
 
 
+# ---------- the story on the home page ----------
+@pytest.mark.parametrize("page, title", [("insights", "Insights"), ("analyst", "AI analyst"), ("whatif", "What if"), ("board", "My board")])
+def test_story_steps_open_their_page(page, title):
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.button(key=f"story_{page}").click().run()
+    assert not at.exception and at.title[0].value == title
+    assert len(at.session_state["board"]) == (4 if page == "board" else 0)
+
+
+def test_story_asks_the_analyst(monkeypatch):
+    monkeypatch.setattr("clarity.ai._client", lambda key: FakeClaude(("end_turn", "**West fell.**")))
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.secrets["ANTHROPIC_API_KEY"] = "test"
+    at.run().button(key="story_analyst").click().run()
+    assert not at.exception
+    at.run()
+    assert [t["question"] for t in at.session_state["chat"]] == ["Why did West revenue fall in October?"]  # asked once
+
+
 # ---------- what if ----------
 @pytest.fixture(scope="module")
 def data(con):
@@ -142,3 +161,24 @@ def test_what_if_page_controls():
     assert at.info  # nothing changed, so it says what to do
     at.selectbox(key="role").set_value(WEST).run()
     assert not at.exception and not at.toggle  # one region has no peers, so no dip to undo
+
+
+# ---------- running in production ----------
+def test_old_modules_are_replaced_after_an_update():
+    import sys
+    AppTest.from_file(APP, default_timeout=60).run()
+    before = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "clarity"}
+    try:
+        before["clarity"].STAMP -= 1  # as if the files had changed since they were loaded
+        assert not AppTest.from_file(APP, default_timeout=60).run().exception
+        assert sys.modules["clarity.charts"] is not before["clarity.charts"]
+    finally:
+        before["clarity"].STAMP += 1
+        sys.modules.update(before)
+
+
+def test_visitors_never_see_a_traceback(monkeypatch):
+    monkeypatch.delenv("CLARITY_DEBUG")
+    monkeypatch.setattr("clarity.charts.bar", lambda *a, **k: 1 / 0)
+    at = open_page("what-if")
+    assert not at.exception and "went wrong" in at.error[0].value

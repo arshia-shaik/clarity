@@ -22,6 +22,7 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 
 ## Features
 
+- **From problem to decision:** the home page opens with the biggest problem Clarity found by itself and what it cost, then four steps: see what happened, find out why, decide what to do, share it.
 - **Ask your data:** plain-English questions → chart, answer, SQL, CSV download.
 - **AI analyst:** ask *why*. Claude plans several queries, each one passes the same guardrails, and the answer is withheld if it contains a number the results don't.
 - **My board:** pin any answer to a live board. It stores questions, not results, so it re-runs with the viewer's own access. Share it by link, or ask Claude for a fact-checked briefing on the whole board.

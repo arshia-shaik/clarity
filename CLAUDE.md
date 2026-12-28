@@ -39,6 +39,7 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 - **Run `pytest` after every change** (`tests/`).
 - **The app must work with no secrets** (library mode). Guard every optional feature.
 - **Use metric definitions from `METRICS`**; revenue is completed orders only.
+- **Page errors are hidden from visitors** by `survive_outage()`. Set `CLARITY_DEBUG=1` (the tests do) to see them.
 - **No real data, no secrets in git.** `secrets.toml` and keys are git-ignored.
 - Use `width="stretch"` instead of the deprecated `use_container_width`.
 - Keep the UI polished and readable; teal `#1f6f78` is the accent colour (`#4fb3bf` in dark mode).

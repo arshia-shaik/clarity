@@ -6,7 +6,9 @@ and row-level filters, fact-checked summaries, and an audit log of every request
 """
 import functools
 import logging
+import os
 import re
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -15,6 +17,13 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 import streamlit as st
+
+# Community Cloud pulls updates into a running server, which can leave old modules in memory
+# next to new ones. If the files changed since they were loaded, load them again.
+_stamp = max(f.stat().st_mtime_ns for f in (Path(__file__).parent / "clarity").glob("*.py"))
+if "clarity" in sys.modules and getattr(sys.modules["clarity"], "STAMP", None) != _stamp:
+    for _name in [m for m in sys.modules if m.split(".")[0] == "clarity"]:
+        sys.modules.pop(_name, None)
 
 from clarity import ai, board, charts, guard, insights, journey, style, upload, whatif
 from clarity import snowflake_io as sf
@@ -115,15 +124,18 @@ def on_snowflake():
 
 
 def survive_outage(fn):
-    """If Snowflake is unreachable, say so and point to the demo warehouse instead of failing."""
+    """Visitors get a plain message, never a traceback. The details go to the log."""
     @functools.wraps(fn)
     def wrapped():
         try:
             fn()
         except Exception:
+            if os.environ.get("CLARITY_DEBUG") and not on_snowflake():
+                raise  # the tests need to see it
+            logging.exception("Page failed")
             if not on_snowflake():
-                raise
-            logging.exception("Snowflake request failed")
+                st.error("Something went wrong on our side. Please refresh the page.", icon=":material/error:")
+                return
             st.error("Snowflake didn't respond. Switch the data engine in the sidebar to the demo warehouse, which always works.",
                      icon=":material/cloud_off:")
     return wrapped
@@ -622,10 +634,27 @@ TILES = [(2, ":material/trending_down:"), (0, ":material/map:"), (3, ":material/
          (7, ":material/groups:"), (15, ":material/grid_on:"), (1, ":material/show_chart:")]
 
 
+def show_story(f):
+    """The biggest problem in the data, and the four steps from finding it to acting on it."""
+    with st.container(border=True, key="card_story"):
+        st.badge("Clarity found this by itself", icon=":material/notifications_active:", color="orange")
+        st.markdown(f"### {insights.headline(f)}. That's about {usd(-f['impact'])} behind the pace of other {insights.PLURAL[f['dim']]}.".replace("$", chr(92) + "$"))
+        st.markdown(f":gray[They typically moved {f['peer_pct']:+.0f}%. Follow it from problem to decision:]")
+        steps = (("See what happened", "insights"), ("Find out why", "analyst"), ("Decide what to do", "whatif"), ("Share it", "board"))
+        for n, (col, (label, page)) in enumerate(zip(st.columns(4), steps)):
+            with col.container(key=f"tile_story{n}"):
+                if st.button(label, key=f"story_{page}", width="stretch", icon=f":material/counter_{n + 1}:"):
+                    if page == "analyst":
+                        ss.analyst_question = f"Why did {f['name']} revenue fall in {f['month']:%B}?"
+                    elif page == "board" and not ss.board:
+                        ss.board = [board.pin(LIBRARY[i]["q"]) for i in board.STARTERS[0][3]]
+                    st.switch_page(PAGES[page])
+
+
 def page_ask():
     with st.container(key="hero"):
         st.title("Ask your data. Trust the answer.", anchor=False)
-        st.markdown("Plain-English questions in. A chart, a summary and the exact SQL out, inside guardrails you can inspect.")
+        st.markdown("Clarity takes anyone from a question to a decision, without waiting for an analyst and without seeing data they shouldn't.")
         st.html(f"""<div class="hero-stats"><span><b>{TOTALS['orders']:,}</b>orders</span><span><b>{len(LIBRARY)}</b>reviewed questions</span>
             <span><b>{len(ROLES)}</b>governed roles</span></div>""")
         # Inside a container the input sits in the page, so an answer never scrolls out of view
@@ -644,11 +673,8 @@ def page_ask():
         ss.history.insert(0, (question, role, res))
         del ss.history[6:]
 
-    if not ss.history and (found := scan(role, engine)):
-        with st.container(border=True, key="card_notice", horizontal=True, vertical_alignment="center"):
-            st.markdown(f":material/notifications_active: **Clarity noticed:** {insights.headline(found[0])}, "
-                        f"while other {insights.PLURAL[found[0]['dim']]} typically moved {found[0]['peer_pct']:+.0f}%.")
-            st.page_link(PAGES["insights"], label="See why", icon=":material/arrow_forward:")
+    if not ss.history and (found := scan(role, engine)) and found[0]["impact"] < 0:
+        show_story(found[0])
 
     # Once there are answers they come first; the suggestions move below them
     answers = st.container()
@@ -783,6 +809,7 @@ def page_analyst():
     for n, turn in enumerate(ss.chat):
         show_turn(n, turn)
     typed = st.chat_input("Ask why something happened…", key="chat_input")
+    typed = typed or ss.pop("analyst_question", None)  # sent here by the story on the home page
     ideas = st.empty()
     if not any(turn["source"] == source for turn in ss.chat):
         box = ideas.container()
