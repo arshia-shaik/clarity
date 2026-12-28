@@ -88,3 +88,19 @@ def test_rows_are_plain_values():
     for df in _generate():
         kinds = {type(v).__module__ for r in setup_snowflake.rows(df.head(2000)) for v in r}
         assert kinds <= {"builtins", "datetime"}, kinds
+
+
+def test_decimals_from_snowflake_are_numbers_for_the_fact_check():
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from clarity import guard, snowflake_io
+    raw = pd.DataFrame({"REV_PCT": [Decimal("-40.8"), None], "AOV": [Decimal("198.15"), Decimal("209.01")],
+                        "REGION": ["West", None], "MIXED": [Decimal("1"), "x"]})
+    cur = SimpleNamespace(execute=lambda sql: None, fetch_pandas_all=lambda: raw, sfqid="q1", close=lambda: None)
+    df = snowflake_io.run(SimpleNamespace(cursor=lambda: cur), "SELECT 1", "Executive")
+    assert list(df.select_dtypes("number")) == ["REV_PCT", "AOV"] and df.attrs["query_id"] == "q1"
+    assert guard.grounding_check("Changed by -40.8%, from $198.15.", df)[0]
+    assert not guard.grounding_check("Changed by -55.5%.", df)[0]

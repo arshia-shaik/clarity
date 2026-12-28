@@ -1,4 +1,5 @@
 """Optional live Snowflake connection. The app works without it."""
+from decimal import Decimal
 import threading
 
 # The connection is shared by every browser session. USE ROLE changes it for all of them,
@@ -37,13 +38,22 @@ def connect(cfg):
         session_parameters={"QUERY_TAG": "clarity", "STATEMENT_TIMEOUT_IN_SECONDS": 30})
 
 
+def _plain_numbers(df):
+    """Snowflake returns calculated NUMBER columns as Decimal objects, which charts and the fact-check don't see as numbers."""
+    for i, col in enumerate(df.columns):
+        values = df.iloc[:, i].dropna()
+        if len(values) and all(isinstance(v, Decimal) for v in values):
+            df.isetitem(i, df.iloc[:, i].astype(float))
+    return df
+
+
 def run(conn, sql, role):
     with _lock:
         cur = conn.cursor()
         try:
             cur.execute(f"USE ROLE {ROLE_MAP[role]}")
             cur.execute(sql)
-            df = cur.fetch_pandas_all()
+            df = _plain_numbers(cur.fetch_pandas_all())
             df.attrs["query_id"] = cur.sfqid
             return df
         finally:
