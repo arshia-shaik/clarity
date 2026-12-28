@@ -66,7 +66,7 @@ def test_unsafe_query_is_refused_and_reported_back(monkeypatch):
 
 
 def test_made_up_numbers_are_withheld(monkeypatch):
-    _, turn, client = ask(monkeypatch, query(REVENUE), say("Web made $987,654,321."), say("It was $987,654,321."))
+    _, turn, client = ask(monkeypatch, query(REVENUE), say("Web made $987,654,321."), say("It was $987,654,321."), say("Yes, $987,654,321."))
     assert turn["answer"] is None and "987,654,321" in turn["note"]
     assert "aren't in any query result" in client.sent[-1][-1]["content"]
 
@@ -111,3 +111,12 @@ def test_answer_is_shown_once_without_the_correction_chatter(monkeypatch):
 ])
 def test_nothing_else_is_trimmed(text):
     assert ai.drop_preamble(text) == text
+
+
+def test_ideas_return_when_switching_to_a_file(monkeypatch):
+    at, _, _ = ask(monkeypatch, query(REVENUE), say("**Web leads.**"))
+    at.run()
+    assert not [b for b in at.button if (b.key or "").startswith("idea")]
+    at.session_state["chat"][0]["source"] = "Your file"  # as if the only turn so far was about the other source
+    at.run()
+    assert [b for b in at.button if (b.key or "").startswith("idea")] and not at.exception

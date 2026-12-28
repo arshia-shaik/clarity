@@ -153,9 +153,9 @@ def investigate(api_key, model, question, history, run, spend, on_step=lambda st
         messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
     messages.append({"role": "user", "content": question})
     system = ANALYST_SYSTEM.format(context=context or prompt_context(), max_queries=MAX_QUERIES)
-    steps, tokens, corrected = [], 0, False
-    # Every query, plus a few turns for the answer and one correction
-    for _ in range(MAX_QUERIES + 3):
+    steps, tokens, corrected = [], 0, 0
+    # Every query, plus a few turns for the answer and two corrections
+    for _ in range(MAX_QUERIES + 4):
         spend()
         r = client.messages.create(
             model=model, max_tokens=8000, system=system, tools=[RUN_SQL], messages=messages,
@@ -187,9 +187,9 @@ def investigate(api_key, model, question, history, run, spend, on_step=lambda st
             bad = [n for n in bad if n in unsupported]
         if not bad:
             return drop_preamble(text) if corrected else text, steps, tokens, []
-        if corrected:
+        if corrected == 2:
             return None, steps, tokens, bad
-        corrected = True
+        corrected += 1
         messages.append({"role": "user", "content": f"Automatic check, not the user: these numbers aren't in any query result: {', '.join(bad)}. "
                          "Use only numbers from the results, or run a query that calculates them. Then write the complete final answer in "
                          "the same format, starting with the bold sentence. The user never saw your draft, so don't mention it or this check."})

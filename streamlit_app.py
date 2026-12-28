@@ -16,7 +16,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from clarity import ai, charts, guard, insights, style, upload
+from clarity import ai, charts, guard, insights, journey, style, upload
 from clarity import snowflake_io as sf
 from clarity.data import REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report, run_query
 from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
@@ -762,7 +762,7 @@ def page_analyst():
         show_turn(n, turn)
     typed = st.chat_input("Ask why something happened…", key="chat_input")
     ideas = st.empty()
-    if not ss.chat:
+    if not any(turn["source"] == source for turn in ss.chat):
         box = ideas.container()
         for i, idea in enumerate(FILE_IDEAS if source == "Your file" else ANALYST_IDEAS):
             if box.button(idea, key=f"idea{i}_{source}", icon=":material/auto_awesome:"):
@@ -1008,47 +1008,84 @@ def page_governance():
         st.info("No questions yet. Ask one on the Ask page.")
 
 
+PEOPLE = {"Executive": ("work", "Company leader"), "Regional analyst (West)": ("pin_drop", "Looks after the West only"),
+          "Data steward": ("shield_person", "Trusted with personal data")}
+BENEFITS = [("group", "People see only their own data", "The West analyst can't open other regions, even by asking cleverly.", "Row access policy"),
+            ("visibility_off", "Personal details stay hidden", "Emails are masked inside Snowflake, before they reach this app.", "Masking policy"),
+            ("savings", "Costs can't run away", "Snowflake sleeps after 60 idle seconds and stops at a monthly limit.", "Auto-suspend and resource monitor"),
+            ("receipt_long", "Every question leaves a record", "Look up any receipt number to see exactly what ran, and when.", "Query history")]
+
+
+def run_journey(flow_slot, card_slots):
+    """Ask one question as three people. Every step shown is a real one; nothing is staged."""
+    dialect = "snowflake" if SF_READY else "duckdb"
+    where = "Snowflake" if SF_READY else "The demo warehouse"
+    flow_slot.html(journey.flow(done=1, active=1))
+    # A reviewed query: emails are allowed through because the data layer masks them
+    sql, _ = guard.validate_sql(journey.SQL, True, dialect=dialect)
+    results = {}
+    for slot, name in zip(card_slots, PEOPLE):
+        flow_slot.html(journey.flow(done=2, active=2, notes={1: "Passed", 2: f"Applying the rules for: {name}"}))
+        t0 = time.time()
+        df = sf.run(get_sf(), sql, name) if SF_READY else run_query(con, sql, name)
+        attrs, df = df.attrs, df.rename(columns=str.lower)
+        df.attrs = attrs
+        results[name] = journey.summarise(df, time.time() - t0)
+        slot.html(journey.person(*(PEOPLE[name][0], name, PEOPLE[name][1]), results[name]))
+    total = sum(r["seconds"] for r in results.values())
+    return {"people": results, "notes": {1: "Passed", 2: f"{where} applied 3 sets of rules", 3: f"3 different answers in {total:.1f}\u00a0s"}}
+
+
 def page_snowflake():
-    style.header("Running Clarity on Snowflake", "The demo uses DuckDB so the public link always works. Every piece maps directly onto Snowflake.")
-    st.dataframe(pd.DataFrame([
-        ("Governed views per role", "Masking policy + row access policy on the tables, keyed on CURRENT_ROLE()"),
-        ("Roles in the sidebar", "Snowflake roles CLARITY_EXEC, CLARITY_WEST, CLARITY_STEWARD (USE ROLE per request)"),
-        ("Semantic layer (metric definitions)", "Semantic view / semantic model for Cortex Analyst"),
-        ("Claude writes SQL", "Cortex Analyst, or Cortex AI functions, so data never leaves Snowflake"),
-        ("Clean layer removes duplicates", "Dynamic table with QUALIFY ROW_NUMBER() = 1"),
-        ("Data quality checks", "Data metric functions on the tables, or checks in a scheduled task"),
-        ("Audit log", "ACCESS_HISTORY and QUERY_HISTORY, plus an app audit table"),
-        ("Cost guardrails", "XS warehouse, 60 s auto-suspend, resource monitor with a credit cap"),
-        ("This Streamlit app", "Streamlit in Snowflake: no server, runs under Snowflake roles"),
-        ("App login", "Service user with key-pair authentication, least-privilege grants"),
-    ], columns=["In Clarity", "In Snowflake"]), hide_index=True, width="stretch")
-
-    st.subheader("Live connection")
+    if ss.pop("open_ask", False):  # set by the "Switch to Snowflake" button below
+        st.switch_page(PAGES["ask"])
     if SF_READY:
-        if st.button("Prove it, live", type="primary", icon=":material/ac_unit:"):
-            try:
-                with st.spinner("Asking Snowflake as each role…"):
-                    proof = [sf.prove(get_sf(), r) for r in ROLES]
-                ids = [p.attrs["query_id"] for p in proof]
-                table = pd.concat(proof, ignore_index=True)
-                table.columns = [c.lower() for c in table.columns]
-                table["query_id"] = ids
-                charts.table(table)
-                st.success("The same query ran three times. Snowflake's own row access and masking policies produced the differences. "
-                           "Paste a query ID into Snowsight's Query History to see it there.", icon=":material/verified_user:")
-            except Exception as e:
-                logging.exception("Snowflake connection failed")
-                st.error(f"Connection failed ({type(e).__name__}). Details are in the app log.")
-        st.caption("Switch the sidebar engine to Snowflake (live) and every page runs there, under the matching Snowflake role.")
+        style.header("Snowflake decides who sees what", "Your data lives in Snowflake. Clarity asks the question, and only the answer you're allowed to see comes back.")
     else:
-        st.info("Not connected. Add a [snowflake] section to the app's secrets (see README) to run every question live on Snowflake.")
+        style.header("Built for Snowflake", "Clarity asks the question. The warehouse decides what each person is allowed to see.")
+        st.caption(":material/info: Snowflake isn't connected here, so this runs on the built-in demo warehouse with the same rules.")
+    tour = ss.get("journey")
+    flow_slot = st.empty()
+    flow_slot.html(journey.flow(done=4, notes=tour["notes"]) if tour else journey.flow())
+    with st.container(horizontal=True, vertical_alignment="center"):
+        go = st.button("Run it again" if tour else "Watch it happen live", type="primary", icon=":material/play_arrow:", key="journey_go")
+        st.markdown(":gray[Three people ask the same question. Watch what each one gets.]")
+    slots = [c.empty() for c in st.columns(3)]
+    if go:
+        try:
+            tour = ss.journey = run_journey(flow_slot, slots)
+            flow_slot.html(journey.flow(done=4, notes=tour["notes"]))
+        except Exception:
+            logging.exception("Snowflake journey failed")
+            ss.pop("journey", None)
+            flow_slot.html(journey.flow())
+            st.error("Snowflake didn't respond. Please try again in a moment. The rest of the app still works on the demo warehouse.",
+                     icon=":material/cloud_off:")
+            return
+    elif tour:
+        for slot, (name, r) in zip(slots, tour["people"].items()):
+            slot.html(journey.person(PEOPLE[name][0], name, PEOPLE[name][1], r))
+    if tour:
+        st.success("Same question, three different answers. The app didn't filter anything: "
+                   + ("Snowflake" if SF_READY else "the warehouse") + " did.", icon=":material/verified_user:")
 
-    st.subheader("Snowflake setup script")
-    st.caption("Creates the warehouse, data, roles, masking and row access policies, and the app's service user.")
-    try:
-        st.code((Path(__file__).parent / "snowflake" / "setup.sql").read_text(encoding="utf-8"), language="sql", height=400)
-    except FileNotFoundError:
-        st.caption("snowflake/setup.sql not found.")
+    st.subheader("What Snowflake takes care of")
+    for n, (col, (icon, title, text, feature)) in enumerate(zip(st.columns(4), BENEFITS)):
+        with col.container(border=True, key=f"card_benefit{n}", height="stretch"):
+            st.markdown(f"### :primary[:material/{icon}:]")
+            st.markdown(f"**{title}**")
+            st.markdown(f":gray[{text}]")
+            st.caption(feature)
+
+    if SF_READY:
+        with st.container(border=True, key="card_switch", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            if on_snowflake():
+                st.markdown("**The whole app is running on Snowflake.** Every question and chart comes straight from it.")
+                st.page_link(PAGES["ask"], label="Ask a question", icon=":material/forum:")
+            else:
+                st.markdown("**Run the whole app on Snowflake.** Every question and chart will come straight from it.")
+                st.button("Switch to Snowflake", icon=":material/ac_unit:", key="go_live",
+                          on_click=lambda: ss.update(engine="Snowflake (live)", open_ask=True))
 
 
 def page_about():
@@ -1074,14 +1111,28 @@ q -> inj -> lib; lib -> val [label="match"]; lib -> llm [label="no match"]; llm 
     st.subheader("Stack")
     st.markdown("Streamlit · DuckDB (demo warehouse) · Snowflake (live mode) · Claude API · sqlglot (SQL parsing) · pandas. "
                 "Hosted on Streamlit Community Cloud. All data is synthetic.")
+    with st.expander("For technical teams: how each piece maps to Snowflake", icon=":material/ac_unit:"):
+        st.dataframe(pd.DataFrame([
+            ("Governed views per role", "Masking policy + row access policy on the tables, keyed on CURRENT_ROLE()"),
+            ("Roles in the sidebar", "Snowflake roles CLARITY_EXEC, CLARITY_WEST, CLARITY_STEWARD (USE ROLE per request)"),
+            ("Semantic layer (metric definitions)", "Semantic view / semantic model for Cortex Analyst"),
+            ("Claude writes SQL", "Cortex Analyst, or Cortex AI functions, so data never leaves Snowflake"),
+            ("Clean layer removes duplicates", "Dynamic table with QUALIFY ROW_NUMBER() = 1"),
+            ("Data quality checks", "Data metric functions on the tables, or checks in a scheduled task"),
+            ("Audit log", "ACCESS_HISTORY and QUERY_HISTORY, plus an app audit table"),
+            ("Cost guardrails", "XS warehouse, 60 s auto-suspend, resource monitor with a credit cap"),
+            ("This Streamlit app", "Streamlit in Snowflake: no server, runs under Snowflake roles"),
+            ("App login", "Service user with key-pair authentication, least-privilege grants"),
+        ], columns=["In Clarity", "In Snowflake"]), hide_index=True, width="stretch")
 
 
-PAGES = {"insights": st.Page(page_insights, url_path="insights", title="Insights", icon=":material/lightbulb:"),
+PAGES = {"ask": st.Page(page_ask, title="Ask your data", icon=":material/forum:", default=True),
+         "insights": st.Page(page_insights, url_path="insights", title="Insights", icon=":material/lightbulb:"),
          "analyst": st.Page(page_analyst, url_path="ai-analyst", title="AI analyst", icon=":material/auto_awesome:"),
          "upload": st.Page(page_upload, url_path="your-data", title="Your data", icon=":material/upload_file:")}
 nav = st.navigation({
     "Analyse": [
-        st.Page(page_ask, title="Ask your data", icon=":material/forum:", default=True),
+        PAGES["ask"],
         PAGES["analyst"],
         PAGES["upload"],
         PAGES["insights"],
@@ -1093,7 +1144,7 @@ nav = st.navigation({
         st.Page(page_quality, url_path="quality", title="Data quality", icon=":material/fact_check:"),
         st.Page(page_governance, url_path="governance", title="Governance & cost", icon=":material/shield:"),
     ],
-    "Under the hood": [
+    "Behind the scenes": [
         st.Page(page_snowflake, url_path="snowflake", title="Snowflake", icon=":material/ac_unit:"),
         st.Page(page_about, url_path="how-it-works", title="How it works", icon=":material/info:"),
     ],

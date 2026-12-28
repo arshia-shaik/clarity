@@ -63,3 +63,12 @@ def test_made_up_numbers_are_caught():
     assert guard.grounding_check("East led with $2,000.", df)[0]
     ok, bad = guard.grounding_check("East led with $7,500.", df)
     assert not ok and bad == ["$7,500"]
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("Data runs to December 20, 2026.", True), ("The last order was on Dec 20.", True), ("From 2026-01-01 to 2026-12-20.", True),
+    ("It ends on 20 December 2026.", True), ("It covers December 1\u201320, 2026.", True),
+    ("In May 20 stores closed.", False), ("Sales fell in May 20%.", False), ("In May 25,000 orders came in.", False),
+    ("Revenue in Dec 45.", False), ("We sold 20, then stopped.", False), ("In May 20.5 stars.", False)])
+def test_dates_are_not_measurements(text, ok):
+    assert guard.grounding_check(text, pd.DataFrame({"n": [500, 900]}))[0] is ok

@@ -75,6 +75,7 @@ clarity/upload.py         # bring-your-own CSV: cleaning, masking, isolation
 clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
 clarity/snowflake_io.py   # optional live Snowflake connection
+clarity/journey.py        # the Snowflake page: one question, three people
 tests/                    # attack cases, every vetted query per role, headless app runs
 setup_snowflake.py        # keys, data load and access checks for live mode
 snowflake/setup.sql       # Snowflake warehouse, tables, roles, policies, service user
@@ -127,7 +128,7 @@ Create a key at [platform.claude.com](https://platform.claude.com), set a monthl
 5. In Snowsight, run `REVOKE ROLE CLARITY_LOADER FROM USER CLARITY_APP;` so the app is read-only.
 6. Copy the `[snowflake]` section of `.streamlit/secrets.toml` into the deployed app's secrets.
 
-In the app, open **Snowflake → Prove it, live**, then switch the sidebar engine to **Snowflake (live)**.
+In the app, open **Snowflake → Watch it happen live**, then switch the sidebar engine to **Snowflake (live)**.
 
 ## Running it for real users
 
@@ -139,7 +140,7 @@ Needed before real company data goes in: a real login. The role picker is a demo
 
 - The demo data is synthetic.
 - Personal-detail detection in uploads is pattern-based and can miss things.
-- Live Snowflake mode is tested automatically against a stand-in, not a real account.
+- Automated tests run live Snowflake mode against a stand-in. `python setup_snowflake.py load` checks a real account.
 - Regex redaction is pattern-based, not a named-entity model.
 - Question matching is keyword-based. It recognises a fixed list of filters and dimensions, so unusual phrasing can still be missed.
 - The injection check is deliberately strict: it refuses genuine questions containing words like "drop" or "update".

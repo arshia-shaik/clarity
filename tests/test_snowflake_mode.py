@@ -57,8 +57,38 @@ def test_pages_on_snowflake(snowflake, path):
 
 def test_live_proof(snowflake):
     at = snowflake("snowflake")
-    next(b for b in at.button if "Prove" in b.label).click().run()
+    at.button(key="journey_go").click().run()
     assert not at.exception and not at.error and at.success
+    people = at.session_state["journey"]["people"]
+    assert len(people["Executive"]["regions"]) == 4 and list(people["Regional analyst (West)"]["regions"]) == ["West"]
+    assert people["Executive"]["email"].startswith("****") and not people["Data steward"]["email"].startswith("*")
+    assert people["Executive"]["query_id"] == "01b2-test"
+    at.run()  # stays on screen
+    assert at.success and not at.exception
+
+
+def test_live_proof_outage(snowflake, monkeypatch):
+    def down(*_):
+        raise RuntimeError("down")
+    monkeypatch.setattr("clarity.snowflake_io.run", down)
+    at = snowflake("snowflake")
+    at.button(key="journey_go").click().run()
+    assert not at.exception and "didn't respond" in at.error[0].value and not at.success
+
+
+def test_switch_to_snowflake_opens_ask(snowflake):
+    at = snowflake("snowflake")
+    at.radio(key="engine").set_value("Demo warehouse (DuckDB)").run()
+    at.button(key="go_live").click().run()
+    assert not at.exception and at.session_state["engine"] == "Snowflake (live)"
+    assert at.title[0].value == "Ask your data. Trust the answer."
+
+
+def test_live_proof_without_snowflake():
+    at = AppTest.from_file(APP, default_timeout=60)
+    at._page_hash = calc_hash("snowflake")
+    at.run().button(key="journey_go").click().run()
+    assert not at.exception and at.success and at.session_state["journey"]["people"]["Executive"]["query_id"] is None
 
 
 def test_outage_shows_a_message(snowflake, monkeypatch):

@@ -58,12 +58,3 @@ def run(conn, sql, role):
             return df
         finally:
             cur.close()
-
-
-def prove(conn, role):
-    """What Snowflake itself reports for a role: evidence that its policies are doing the work."""
-    return run(conn, """SELECT CURRENT_ROLE() AS snowflake_role,
-        (SELECT COUNT(*) FROM customers) AS customers_visible,
-        (SELECT COUNT(DISTINCT region) FROM customers) AS regions_visible,
-        (SELECT COUNT(*) FROM orders) AS orders_visible,
-        (SELECT MIN(email) FROM customers) AS sample_email""", role)

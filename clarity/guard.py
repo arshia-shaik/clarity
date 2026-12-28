@@ -102,6 +102,13 @@ def validate_sql(sql, allow_pii, allowed=frozenset(ALLOWED_TABLES), dialect="duc
 _num = re.compile(r"(?<![\w.])[-+]?\$?\d[\d,]*(?:\.\d+)?\s?(?:%|k|K|m|M|million|thousand)?")
 
 
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)[a-z]*\.?"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+# Calendar dates are not measurements: 2026-12-20, December 20, 2026, or December 20 before punctuation
+_date = re.compile(rf"\b(?:19|20)\d\d-\d\d-\d\d\b|\b{_MONTH} {_DAY}(?:[-\u2013]{_DAY})?(?:,? (?:19|20)\d\d\b|(?=[,;:)]? *$|[,;:)](?!\d)|\.(?!\d)))"
+                   rf"|\b{_DAY} {_MONTH} (?:19|20)\d\d\b", re.M)
+
+
 def _parse_num(tok):
     t = tok.replace("$", "").replace(",", "").strip()
     mult = 1.0
@@ -126,7 +133,7 @@ def grounding_check(summary, df):
             values.extend([s.sum(), s.mean(), s.max() - s.min()])
     values.append(float(len(df)))
     bad = []
-    for tok in _num.findall(summary):
+    for tok in _num.findall(_date.sub(" ", summary)):
         v = _parse_num(tok)
         if v is None:
             continue
