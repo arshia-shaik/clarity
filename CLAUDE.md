@@ -28,6 +28,7 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 - `clarity/charts.py`: Altair charts and `table()` formatting. Use these rather than `st.bar_chart` / `st.line_chart`.
 - `clarity/guard.py`: deterministic guardrails. `validate_sql()` uses sqlglot: one SELECT, tables in `ALLOWED_TABLES`, no schema-qualified tables, blocked functions, PII columns, adds `LIMIT`. `grounding_check()` verifies numbers in AI summaries.
 - `clarity/ai.py`: Claude calls (SQL as JSON, summaries, and `investigate()`, the analyst's tool loop). Use `for_model()` for any data sent to Claude. Every call goes through `spend_ai()`. Model from secrets `CLAUDE_MODEL`.
+- `clarity/xray.py`: the Streamlit X-ray (sidebar switch, off by default). Use `@xray.cached(st.cache_data(...))` for new caches, `@xray.watch` under `@st.fragment`, and add new pages to the map at the end of `streamlit_app.py`.
 - `clarity/journey.py`: visuals for the Snowflake page (one question asked as three roles). Written for end users: no setup scripts or jargon there.
 - `clarity/snowflake_io.py`: optional live Snowflake via key-pair auth; `USE ROLE` per request.
 - `setup_snowflake.py`: creates keys, loads the demo data into Snowflake and checks each role.

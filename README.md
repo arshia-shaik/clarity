@@ -39,6 +39,7 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 - **Precise matching:** a reviewed query only answers a question if it covers every filter in it. "Revenue by region in March" never gets the full-year figure; the app offers the closest reviewed questions instead.
 - **Interactive dashboard:** period, category and channel filters, KPIs against the previous period, a calendar heatmap, and click-to-drill by region.
 - **Compare roles:** the same SQL run side by side as all three roles.
+- **Streamlit X-ray:** a sidebar switch that shows how Streamlit ran each page: whether the whole app or one fragment reran and why, what came from the cache, session state, and the code.
 - **Data quality:** duplicates, missing regions, referential integrity, ranges, accepted values; answers warn when an issue affects them.
 - **Governance and cost:** session audit log, AI call budget, cache, token counts.
 - **Snowflake mode:** the same questions run live on Snowflake under real Snowflake roles, masking policies and row access policies.
@@ -81,6 +82,7 @@ clarity/autopilot.py      # works out what matters in any uploaded file, without
 clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
 clarity/snowflake_io.py   # optional live Snowflake connection
+clarity/xray.py           # the Streamlit X-ray panel
 clarity/journey.py        # the Snowflake page: one question, three people
 tests/                    # attack cases, every vetted query per role, headless app runs
 setup_snowflake.py        # keys, data load and access checks for live mode

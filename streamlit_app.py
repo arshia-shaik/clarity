@@ -25,7 +25,7 @@ if "clarity" in sys.modules and getattr(sys.modules["clarity"], "STAMP", None) !
     for _name in [m for m in sys.modules if m.split(".")[0] == "clarity"]:
         sys.modules.pop(_name, None)
 
-from clarity import ai, autopilot, board, charts, guard, insights, journey, style, upload, whatif
+from clarity import ai, autopilot, board, charts, guard, insights, journey, style, upload, whatif, xray
 from clarity import snowflake_io as sf
 from clarity.data import REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report, run_query
 from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
@@ -34,9 +34,10 @@ st.set_page_config(page_title="Clarity · governed AI analyst", page_icon="◆",
 DOCS = Path(__file__).parent / "docs"
 st.logo(str(DOCS / "logo.svg"), size="large", icon_image=str(DOCS / "icon.svg"))
 style.inject()
+xray.begin()
 
 # ---------- setup ----------
-@st.cache_resource(show_spinner="Opening the warehouse…")
+@xray.cached(st.cache_resource(show_spinner="Opening the warehouse…"))
 def get_db():
     con = build_database()
     return con, *quality_report(con)
@@ -97,7 +98,7 @@ def spend_ai():
 
 
 # Snowflake sessions expire after 4 idle hours, so reconnect before that
-@st.cache_resource(show_spinner="Connecting to Snowflake…", ttl=3 * 3600, validate=lambda c: not c.is_closed())
+@xray.cached(st.cache_resource(show_spinner="Connecting to Snowflake…", ttl=3 * 3600, validate=lambda c: not c.is_closed()))
 def get_sf():
     return sf.connect(dict(st.secrets["snowflake"]))
 
@@ -109,6 +110,7 @@ with st.sidebar:
     st.caption(ROLES[role]["desc"])
     engines = ["Built-in warehouse"] + (["Snowflake (live)"] if SF_READY else [])
     engine = st.radio("Data engine", engines, key="engine") if SF_READY else engines[0]
+    st.toggle("Streamlit X-ray", key="xray", help="For the curious: see how Streamlit ran each page. What reran, what came from the cache, and the code.")
     st.divider()
     if API_KEY:
         st.badge("Claude connected", icon=":material/check:", color="green")
@@ -148,10 +150,12 @@ def check(sql, allow_pii):
 
 def execute(sql, as_role=None):
     as_role = as_role or role
+    t0 = time.perf_counter()
     if on_snowflake():
         df = sf.run(get_sf(), sql, as_role)
     else:
         df = run_query(con, sql, as_role)
+    xray.query(1000 * (time.perf_counter() - t0))
     df.columns = [c.lower() for c in df.columns]
     if "month" in df.columns:
         df["month"] = pd.to_datetime(df["month"])
@@ -436,13 +440,13 @@ def show_result(i, question, asked_as, res):
         st.caption(" · ".join([res["summary_note"], *res["notes"]]))
 
 
-@st.cache_data(ttl=3600, show_spinner="Scanning for unusual movements…")
+@xray.cached(st.cache_data(ttl=3600, show_spinner="Scanning for unusual movements…"))
 def scan(as_role, on_engine):
     """Cached per role and engine, because each role sees different data."""
     return insights.scan(governed)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@xray.cached(st.cache_data(ttl=3600, show_spinner=False))
 def detail(as_role, on_engine, n):
     f = scan(as_role, on_engine)[n]
     split = insights.break_down(governed, f)
@@ -904,7 +908,7 @@ def page_analyst():
 
 
 # ---------- my board ----------
-@st.cache_data(ttl=600, show_spinner=False)
+@xray.cached(st.cache_data(ttl=600, show_spinner=False))
 def board_query(as_role, on_engine, sql):
     """Cached per role and engine, so opening the board again doesn't wake the warehouse."""
     return execute(sql, as_role), datetime.now()
@@ -1032,7 +1036,7 @@ SCENARIOS = {"Fix returns": {"w_dip": False, "w_returns": 50}, "Raise prices 5%"
              "Everything together": {"w_returns": 50, "w_cancels": 25, "w_price": 5}, "Reset": {"w_dip": False, "w_returns": 0}}
 
 
-@st.cache_data(ttl=3600, show_spinner="Loading this year's orders…")
+@xray.cached(st.cache_data(ttl=3600, show_spinner="Loading this year's orders…"))
 def whatif_data(as_role, on_engine):
     return whatif.load(governed)
 
@@ -1042,6 +1046,7 @@ def usd(value, sign=False):
 
 
 @st.fragment
+@xray.watch
 @survive_outage
 def whatif_body():
     """A fragment, so moving a slider only recalculates this section. The data is loaded once."""
@@ -1164,6 +1169,7 @@ def governed(sql):
 
 
 @st.fragment
+@xray.watch
 @survive_outage
 def dashboard_body():
     """A fragment: changing a filter re-runs only this function, not the whole app."""
@@ -1482,6 +1488,16 @@ nav = st.navigation({
         st.Page(page_about, url_path="how-it-works", title="How it works", icon=":material/info:"),
     ],
 }, expanded=True)  # otherwise a long menu hides the last pages behind "View more"
-survive_outage(nav.run)()
+xray_slot = st.empty()
+try:
+    survive_outage(nav.run)()
+finally:
+    xray.end()
+# The functions that draw each page, for the X-ray's code tab
+xray.panel(xray_slot, {"": (page_ask, answer), "your-data": (page_upload, file_overview), "ai-analyst": (page_analyst, investigate),
+                       "insights": (scan, page_insights), "what-if": (page_whatif, whatif_data, whatif_body), "my-board": (page_board, board_query, board_card),
+                       "dashboard": (page_dashboard, dashboard_body), "compare-roles": (page_compare,), "sql-lab": (page_lab,),
+                       "quality": (page_quality,), "governance": (page_governance,), "snowflake": (page_snowflake, run_journey),
+                       "how-it-works": (page_about,)}[nav.url_path])
 if API_KEY:
     ai_count.caption(f"{MODEL} · {ss.ai_calls} of {SESSION_AI_LIMIT} AI calls used")

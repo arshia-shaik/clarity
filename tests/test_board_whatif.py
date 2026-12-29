@@ -160,7 +160,7 @@ def test_what_if_page_controls():
         assert not at.exception and not at.error, name
     assert at.info  # nothing changed, so it says what to do
     at.selectbox(key="role").set_value(WEST).run()
-    assert not at.exception and not at.toggle  # one region has no peers, so no dip to undo
+    assert not at.exception and "w_dip" not in [t.key for t in at.toggle]  # one region has no peers, so no dip to undo
 
 
 # ---------- running in production ----------
