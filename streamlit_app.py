@@ -25,7 +25,7 @@ if "clarity" in sys.modules and getattr(sys.modules["clarity"], "STAMP", None) !
     for _name in [m for m in sys.modules if m.split(".")[0] == "clarity"]:
         sys.modules.pop(_name, None)
 
-from clarity import ai, board, charts, guard, insights, journey, style, upload, whatif
+from clarity import ai, autopilot, board, charts, guard, insights, journey, style, upload, whatif
 from clarity import snowflake_io as sf
 from clarity.data import REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report, run_query
 from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
@@ -36,7 +36,7 @@ st.logo(str(DOCS / "logo.svg"), size="large", icon_image=str(DOCS / "icon.svg"))
 style.inject()
 
 # ---------- setup ----------
-@st.cache_resource(show_spinner="Building the demo warehouse…")
+@st.cache_resource(show_spinner="Opening the warehouse…")
 def get_db():
     con = build_database()
     return con, *quality_report(con)
@@ -104,10 +104,10 @@ def get_sf():
 
 # ---------- sidebar ----------
 with st.sidebar:
-    role = st.selectbox("Signed in as", list(ROLES), key="role",
-                        help="Each role sees the data through its own governed views.")
+    role = st.selectbox("View as", list(ROLES), key="role",
+                        help="See the app as this person would. Each role has its own access rules.")
     st.caption(ROLES[role]["desc"])
-    engines = ["Demo warehouse (DuckDB)"] + (["Snowflake (live)"] if SF_READY else [])
+    engines = ["Built-in warehouse"] + (["Snowflake (live)"] if SF_READY else [])
     engine = st.radio("Data engine", engines, key="engine") if SF_READY else engines[0]
     st.divider()
     if API_KEY:
@@ -116,7 +116,7 @@ with st.sidebar:
     else:
         st.badge("Library mode: no AI, no cost", icon=":material/verified:", color="blue")
         st.caption(f"{len(LIBRARY)} reviewed questions, answered without an API key.")
-    st.caption("Demo data is synthetic.")
+    st.caption("Sample company with made-up data. Bring your own under **Your data**.")
 
 
 def on_snowflake():
@@ -136,7 +136,7 @@ def survive_outage(fn):
             if not on_snowflake():
                 st.error("Something went wrong on our side. Please refresh the page.", icon=":material/error:")
                 return
-            st.error("Snowflake didn't respond. Switch the data engine in the sidebar to the demo warehouse, which always works.",
+            st.error("Snowflake didn't respond. Switch the data engine in the sidebar to the built-in warehouse, which always works.",
                      icon=":material/cloud_off:")
     return wrapped
 
@@ -329,7 +329,7 @@ def answer(question, status=None):
 
     # DuckDB totals only describe the demo warehouse, not live Snowflake data
     warnings, notes = [], []
-    if engine.startswith("Demo"):
+    if not on_snowflake():
         if "region" in sql.lower() and TOTALS["null_region_orders"] and not cfg["region"]:
             warnings.append(f"{TOTALS['null_region_orders']} orders come from customers with no region on file"
                             + (", so they are left out of this breakdown." if "region is null" in sql.lower() else "."))
@@ -499,7 +499,9 @@ def set_upload(raw, name):
         ss.upload["con"].close()
     for k in [k for k in ss if str(k).startswith("up_") and k != "up_file"]:
         del ss[k]  # choices made for the last file don't apply to this one
-    ss.upload = {"name": name, "df": df, "masked": masked, "duplicates": duplicates, "con": upload.connect(df)}
+    ss.upload = {"name": name, "df": df, "masked": masked, "duplicates": duplicates, "con": upload.connect(df),
+                 "plan": autopilot.plan(df, masked), "studies": {}}
+    ss.chat = [t for t in ss.chat if t["source"] != "Your file"]  # answers about the last file don't apply to this one
 
 
 def upload_changed():
@@ -542,37 +544,137 @@ def show_upload_result(result, key):
                            key=f"{key}_dl", icon=":material/download:", on_click="ignore")
 
 
+COFFEE = Path(__file__).parent / "samples" / "coffee_sales_2026.csv"
+
+
+def study_file(up, measure, box=None):
+    """Everything on the Overview tab for one measure, worked out once per file. `box` shows each step as it happens."""
+    if measure in up["studies"]:
+        return up["studies"][measure]
+    say = box.write if box else lambda text: None
+
+    def run(sql):
+        df, _, problem = run_upload(up, sql)
+        if problem:
+            raise RuntimeError(problem)
+        return df
+
+    p = up["plan"]
+    if box:
+        ok = ":green[:material/check_circle:]"
+        say(f"{ok} Read {len(up['df']):,} rows and {up['df'].shape[1]} columns")
+        say(f"{ok} " + (f"Masked personal details in {', '.join(up['masked'])}" if up["masked"] else "No personal details to mask"))
+        what = "the number of rows" if measure == "rows" else f"**{charts.label(measure).lower()}**"
+        say(f"{ok} Measuring {what}" + (f" by {p['grain']}, using **{charts.label(p['date']).lower()}**" if p["date"] else ""))
+    view = autopilot.overview(run, p, measure)
+    found = autopilot.findings(run, p, measure)
+    if box:
+        say(f"{ok} Compared {len(p['dims'])} column{'' if len(p['dims']) == 1 else 's'}, found {len(found) or 'nothing'} unusual")
+    up["studies"][measure] = {**view, "found": found}
+    return up["studies"][measure]
+
+
+def ask_about_file(question):
+    ss.analyst_question, ss.chat_source = question, "Your file"
+    st.switch_page(PAGES["analyst"])
+
+
+def file_overview(up):
+    """The page a visitor sees seconds after dropping in a file: headline numbers, findings, charts."""
+    p = up["plan"]
+    first = not up["studies"]
+    top = st.columns([3, 1], vertical_alignment="bottom")
+    measure = top[1].selectbox("Measure", p["measures"], key="up_main", format_func=lambda c: "Number of rows" if c == "rows" else charts.label(c),
+                               help="Clarity picked the most likely one. Change it if it guessed wrong.")
+    if first:
+        with top[0].status("Reading your file…", expanded=True) as box:
+            t0 = time.time()
+            study = study_file(up, measure, box)
+            box.update(label=f"Read, cleaned and analysed in {time.time() - t0:.1f} seconds", state="complete", expanded=False)
+    else:
+        study = study_file(up, measure)
+        top[0].markdown(f":material/description: **{up['name'].replace('*', '')}**")
+
+    df, trend = up["df"], study["trend"]
+    k = st.columns(4)
+    if measure != "rows":
+        k[0].metric(f"Total {charts.label(measure).lower().removeprefix('total ')}", f"{df[measure].sum():,.0f}", border=True, height="stretch")
+    k[1 if measure != "rows" else 0].metric("Rows", f"{len(df):,}", border=True, height="stretch")
+    change = autopilot.last_change(trend, p["grain"], df[p["date"]].max()) if p["date"] else None
+    if change:
+        at = autopilot.when(change[0], p["grain"])
+        k[2].metric(at[0].upper() + at[1:], f"{change[1]:+.1f}%", f"on the {p['grain']} before", delta_color="off", delta_arrow="off",
+                    border=True, height="stretch")
+    k[3].metric("Missing values", f"{100 * df.isna().mean().mean():.1f}%", f"{up['duplicates']:,} duplicate rows", delta_color="off", delta_arrow="off",
+                border=True, height="stretch")
+    if API_KEY:
+        if q := st.chat_input("Ask anything about this file…", key="up_question"):
+            ask_about_file(q)
+
+    if study["found"]:
+        st.subheader("What Clarity found by itself")
+        for i in range(0, len(study["found"]), 2):
+            for n, (col, f) in enumerate(zip(st.columns(2), study["found"][i:i + 2]), i):
+                with col.container(border=True, key=f"card_find{n}", height="stretch"):
+                    icon = {"break": ":material/trending_down:" if " fell " in f["headline"] else ":material/trending_up:", "shift": ":material/swap_vert:", "gap": ":material/balance:"}
+                    st.badge("Needs attention" if f["bad"] else "Worth knowing", icon=icon[f["kind"]], color="red" if f["bad"] else "blue")
+                    st.markdown(f"**{f['headline']}**".replace("$", chr(92) + "$"))
+                    st.markdown(f":gray[{f['text']}]")
+                    x, y = f["data"].columns
+                    chart = charts.bar if f["kind"] == "gap" else charts.line
+                    st.altair_chart(chart(f["data"], x, y, 220), width="stretch", key=f"find_chart{n}")
+                    if API_KEY and st.button("Ask Claude why", key=f"find_ask{n}", icon=":material/auto_awesome:"):
+                        ask_about_file(f["ask"])
+    elif p["dims"]:
+        st.info("Nothing unusual stands out. Clarity only flags what is very unlikely to be chance.", icon=":material/check_circle:")
+
+    if trend is not None and len(trend) > 1:
+        with st.container(border=True, key="card_uptrend"):
+            st.markdown(f"**{charts.label(trend.columns[1])} by {p['grain']}**")
+            st.altair_chart(charts.line(trend, *trend.columns, 260, {"day": "%d %b", "week": "%d %b", "month": "%b %y"}.get(p["grain"], "%Y")),
+                            width="stretch", key="up_trend")
+    splits = [(d, x) for d, x in study["splits"].items() if len(x) > 1]
+    for i in range(0, len(splits), 2):
+        for col, (d, x) in zip(st.columns(2), splits[i:i + 2]):
+            with col.container(border=True, key=f"card_split_{d}", height="stretch"):
+                st.markdown(f"**{charts.label(x.columns[1])} by {charts.label(d).lower()}**")
+                st.altair_chart(charts.bar(x.assign(**{d: x[d].astype(str)}), *x.columns, 260), width="stretch", key=f"up_split_{d}")
+
+
 def page_upload():
-    style.header("Your data", "Upload a CSV and get a quality report, charts and guarded SQL in seconds.")
-    st.file_uploader("CSV file, up to 20 MB", type=["csv", "tsv", "txt"], key="up_file", on_change=upload_changed)
     up = ss.get("upload")
+    style.header("Your data", "Drop in a spreadsheet. Clarity cleans it, builds the dashboard and tells you what stands out."
+                 if not up or "error" in up else "Cleaned, checked and analysed. Everything here comes from your file.")
     if not up or "error" in up:
+        st.file_uploader("CSV or Excel, up to 20 MB", type=["csv", "tsv", "txt", "xlsx"], key="up_file", on_change=upload_changed)
         if up:
             st.error(up["error"], icon=":material/error:")
-        st.button("Try it with a sample file", icon=":material/science:", on_click=set_upload,
-                  args=(upload.SAMPLE.encode(), "sample_invoices.csv"))
-        st.caption(":material/lock: Your file stays in memory for this session only. It isn't saved, shared with other visitors, "
-                   "or used in the demo. Columns that look like personal details are masked before you see them, "
-                   "but detection isn't perfect, so please don't upload sensitive data.")
+        st.button("No file handy? Use a coffee chain's sales", icon=":material/local_cafe:", key="up_sample", on_click=lambda: set_upload(COFFEE.read_bytes(), COFFEE.name))
+        for n, (col, (icon, title, text)) in enumerate(zip(st.columns(3), (
+                ("cleaning_services", "It tidies up", "Text becomes real dates and numbers. Duplicates are counted. Personal details are masked."),
+                ("travel_explore", "It finds what matters", "What fell, what is growing, what scores badly, and when it started."),
+                ("forum", "You ask why", "Claude investigates your file, and every number is checked before you see it.")))):
+            with col.container(border=True, key=f"card_promise{n}", height="stretch"):
+                st.markdown(f"### :primary[:material/{icon}:]")
+                st.markdown(f"**{title}**")
+                st.markdown(f":gray[{text}]")
+        st.caption(":material/lock: Your file stays in memory for this session only. It isn't saved or shared with other visitors. "
+                   "Columns that look like personal details are masked before you see them, but detection isn't perfect, "
+                   "so please don't upload sensitive data." + (" If you ask Claude a question, it sees column names, category values and query results." if API_KEY else ""))
         return
 
     df, masked = up["df"], up["masked"]
-    missing = 100 * df.isna().mean().mean()
-    k = st.columns(4)
-    k[0].metric("Rows", f"{len(df):,}", border=True)
-    k[1].metric("Columns", df.shape[1], border=True)
-    k[2].metric("Missing values", f"{missing:.1f}%", border=True)
-    k[3].metric("Duplicate rows", f"{up['duplicates']:,}", border=True)
-    left, right = st.columns([4, 1], vertical_alignment="center")
-    left.markdown(f":material/description: **{up['name'].replace('*', '')}**, available as the table `{upload.TABLE}`")
-    if ss.get("up_file") is None:  # otherwise the uploader has its own remove button
-        right.button("Remove file", icon=":material/delete:", width="stretch", on_click=lambda: (up["con"].close(), ss.pop("upload", None)))
-    if masked:
-        st.info(f"Masked as likely personal details: {', '.join(masked)}.", icon=":material/visibility_off:")
-
-    explore, ask_tab, sql_tab, columns = st.tabs([":material/insights: Explore", ":material/forum: Ask",
-                                                  ":material/terminal: SQL", ":material/fact_check: Columns"], key="up_tabs")
+    overview_tab, explore, sql_tab, columns = st.tabs([":material/auto_awesome: Overview", ":material/insights: Explore",
+                                                       ":material/terminal: SQL", ":material/fact_check: Columns"], key="up_tabs")
     dates, numbers, groups = upload.roles(df, masked)
+    with overview_tab:
+        try:
+            file_overview(up)
+        except (RuntimeError, KeyError, ValueError, TypeError, ZeroDivisionError):
+            if os.environ.get("CLARITY_DEBUG"):
+                raise
+            logging.exception("Overview failed")
+            st.info("Clarity couldn't build an overview for this file. The other tabs still work.", icon=":material/info:")
     with explore:
         by_options = dates + groups
         if not by_options:
@@ -584,23 +686,8 @@ def page_upload():
             by = c[2].selectbox("By", by_options, key="up_by", format_func=charts.label)
             grain = c[3].selectbox("Every", ["month", "week", "day", "quarter", "year"], key="up_grain", disabled=by not in dates)
             show_upload_result(run_upload(up, upload.build_sql(measure, how, by, grain if by in dates else None)), "up_explore")
-    with ask_tab:
-        if not API_KEY:
-            st.info("Plain-English questions about your own file need an AI key, which isn't switched on here. Explore and SQL work without one.",
-                    icon=":material/info:")
-        else:
-            st.caption("The AI sees column names and category values, never your rows or masked columns.")
-            q = st.chat_input("Ask about your file…", key="up_question")
-            if q:
-                ss.up_answer = ask_upload(up, q)
-            if ss.get("up_answer"):
-                q, note, result = ss.up_answer
-                st.markdown(f"**{q.replace('$', chr(92) + '$')}**")
-                if note:
-                    st.markdown(note.replace("$", chr(92) + "$"))
-                if result:
-                    show_upload_result(result, "up_ask")
     with sql_tab:
+        st.caption(f"Your file is the table `{upload.TABLE}`.")
         sql = st.text_area("SQL", f"SELECT *\nFROM {upload.TABLE}\nLIMIT 20", key="up_sql", height=140)
         st.button("Run", type="primary", icon=":material/play_arrow:", key="up_run")
         result, safe, problem = run_upload(up, sql)
@@ -609,25 +696,11 @@ def page_upload():
         else:
             charts.table(result)
     with columns:
+        if masked:
+            st.info(f"Masked as likely personal details: {', '.join(masked)}.", icon=":material/visibility_off:")
         st.dataframe(upload.profile(df, masked), hide_index=True, width="stretch", column_config={
             "Filled": st.column_config.ProgressColumn("Filled", format="%.0f%%", min_value=0, max_value=100)})
-
-
-def ask_upload(up, question):
-    """AI question over an uploaded file: same injection check, redaction, budget and SQL check as everywhere else."""
-    if guard.detect_injection(question):
-        return question, "This looks like an attempt to override the rules, so it wasn't sent.", None
-    if not ai_allowed():
-        return question, "The AI budget is used up for now.", None
-    spend_ai()
-    try:
-        out, *_ = ai.generate_sql(API_KEY, MODEL, guard.redact(question)[0], context=upload.context(up["df"], up["masked"]))
-    except Exception:
-        logging.exception("SQL generation failed for an upload")
-        return question, "The AI service didn't respond. Explore and SQL still work.", None
-    if not out["sql"]:
-        return question, out["explanation"], None
-    return question, out["explanation"], run_upload(up, out["sql"])
+    st.button("Use a different file", icon=":material/swap_horiz:", key="up_remove", on_click=lambda: (up["con"].close(), ss.pop("upload", None)))
 
 
 TILES = [(2, ":material/trending_down:"), (0, ":material/map:"), (3, ":material/trophy:"),
@@ -659,6 +732,9 @@ def page_ask():
             <span><b>{len(ROLES)}</b>governed roles</span></div>""")
         # Inside a container the input sits in the page, so an answer never scrolls out of view
         typed = st.chat_input("Ask about revenue, products, customers, returns…")
+        with st.container(key="hero_file"):
+            if st.button("Or bring your own file", icon=":material/upload_file:", type="tertiary", key="hero_upload"):
+                st.switch_page(PAGES["upload"])
     question = typed or ss.pop("question", None)
     live = st.empty()
     if question:
@@ -799,7 +875,8 @@ def page_analyst():
     with st.container(horizontal=True, vertical_alignment="bottom"):
         source = "Warehouse"
         if has_file:
-            source = st.segmented_control("Data", ["Warehouse", "Your file"], default="Warehouse", key="chat_source") or "Warehouse"
+            ss.setdefault("chat_source", "Warehouse")
+            source = st.segmented_control("Data", ["Warehouse", "Your file"], key="chat_source") or "Warehouse"
         else:
             st.page_link(PAGES["upload"], label="Upload a CSV to ask about your own data", icon=":material/upload_file:")
         if ss.chat:
@@ -920,7 +997,7 @@ def page_board():
         st.button("Refresh", icon=":material/refresh:", key="board_refresh", on_click=board_query.clear)
         st.button("Start over", icon=":material/restart_alt:", key="board_clear", type="tertiary", on_click=set_board, args=([],))
         st.badge(role, icon=":material/person:", color="gray")
-        st.badge("Live on Snowflake" if on_snowflake() else "Demo warehouse", color="blue",
+        st.badge("Live on Snowflake" if on_snowflake() else "Built-in warehouse", color="blue",
                  icon=":material/ac_unit:" if on_snowflake() else ":material/database:")
 
     brief_slot = st.container()
@@ -1271,7 +1348,7 @@ BENEFITS = [("group", "People see only their own data", "The West analyst can't 
 def run_journey(flow_slot, card_slots):
     """Ask one question as three people. Every step shown is a real one; nothing is staged."""
     dialect = "snowflake" if SF_READY else "duckdb"
-    where = "Snowflake" if SF_READY else "The demo warehouse"
+    where = "Snowflake" if SF_READY else "The built-in warehouse"
     flow_slot.html(journey.flow(done=1, active=1))
     # A reviewed query: emails are allowed through because the data layer masks them
     sql, _ = guard.validate_sql(journey.SQL, True, dialect=dialect)
@@ -1295,7 +1372,7 @@ def page_snowflake():
         style.header("Snowflake decides who sees what", "Your data lives in Snowflake. Clarity asks the question, and only the answer you're allowed to see comes back.")
     else:
         style.header("Built for Snowflake", "Clarity asks the question. The warehouse decides what each person is allowed to see.")
-        st.caption(":material/info: Snowflake isn't connected here, so this runs on the built-in demo warehouse with the same rules.")
+        st.caption(":material/info: Snowflake isn't connected here, so this runs on the built-in warehouse with the same rules.")
     tour = ss.get("journey")
     flow_slot = st.empty()
     flow_slot.html(journey.flow(done=4, notes=tour["notes"]) if tour else journey.flow())
@@ -1311,7 +1388,7 @@ def page_snowflake():
             logging.exception("Snowflake journey failed")
             ss.pop("journey", None)
             flow_slot.html(journey.flow())
-            st.error("Snowflake didn't respond. Please try again in a moment. The rest of the app still works on the demo warehouse.",
+            st.error("Snowflake didn't respond. Please try again in a moment. The rest of the app still works on the built-in warehouse.",
                      icon=":material/cloud_off:")
             return
     elif tour:
@@ -1361,7 +1438,7 @@ q -> inj -> lib; lib -> val [label="match"]; lib -> llm [label="no match"]; llm 
     st.subheader("Business definitions")
     st.dataframe(pd.DataFrame(METRICS.items(), columns=["Metric", "Definition"]), hide_index=True, width="stretch")
     st.subheader("Stack")
-    st.markdown("Streamlit · DuckDB (demo warehouse) · Snowflake (live mode) · Claude API · sqlglot (SQL parsing) · pandas. "
+    st.markdown("Streamlit · DuckDB (built-in warehouse) · Snowflake (live mode) · Claude API · sqlglot (SQL parsing) · pandas. "
                 "Hosted on Streamlit Community Cloud. All data is synthetic.")
     with st.expander("For technical teams: how each piece maps to Snowflake", icon=":material/ac_unit:"):
         st.dataframe(pd.DataFrame([
@@ -1387,11 +1464,11 @@ PAGES = {"ask": st.Page(page_ask, title="Ask your data", icon=":material/forum:"
 nav = st.navigation({
     "Analyse": [
         PAGES["ask"],
-        PAGES["board"],
+        PAGES["upload"],
         PAGES["analyst"],
         PAGES["insights"],
         PAGES["whatif"],
-        PAGES["upload"],
+        PAGES["board"],
         st.Page(page_dashboard, url_path="dashboard", title="Dashboard", icon=":material/bar_chart:"),
     ],
     "Trust": [

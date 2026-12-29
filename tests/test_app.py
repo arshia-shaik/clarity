@@ -131,22 +131,43 @@ def open_page(path, **secrets):
 
 def test_upload_sample_explore_and_sql():
     at = open_page("your-data")
-    next(b for b in at.button if "sample" in b.label).click().run()
-    assert not at.exception and at.metric[0].value == "60"
+    at.button(key="up_sample").click().run()
+    assert not at.exception and at.metric[1].value == "3,900"
+    assert any("Airport" in m.value for m in at.markdown)  # found without being asked
+    for measure in ("qty", "rows"):
+        at.selectbox(key="up_main").set_value(measure).run()
+        assert not at.exception and not at.error
     for how in ("Average", "Count"):
         at.selectbox(key="up_how").set_value(how).run()
         assert not at.exception and not at.error
-    at.selectbox(key="up_by").set_value("region").run()
+    at.selectbox(key="up_by").set_value("store").run()
     assert not at.exception and not at.error
     at.text_area(key="up_sql").set_value("SELECT * FROM orders").run()
     assert "Refused" in at.error[0].value
 
 
-def test_ask_about_an_upload(monkeypatch):
-    client = FakeClaude(sql_reply("SELECT region, SUM(amount) AS total_amount FROM your_data GROUP BY region"))
-    monkeypatch.setattr("clarity.ai._client", lambda key: client)
+def file_reply(*texts):
+    return FakeClaude(*[("end_turn", t) for t in texts])
+
+
+@pytest.mark.parametrize("how", ["type", "button"])
+def test_questions_about_a_file_go_to_the_analyst(monkeypatch, how):
+    monkeypatch.setattr("clarity.ai._client", lambda key: file_reply("**It fell.**"))
     at = open_page("your-data", ANTHROPIC_API_KEY="test")
-    next(b for b in at.button if "sample" in b.label).click().run()
-    at.chat_input(key="up_question").set_value("total by region").run()
-    assert not at.exception and not at.error
-    assert at.session_state["up_answer"][2][2] is None
+    at.button(key="up_sample").click().run()
+    if how == "type":
+        at.chat_input(key="up_question").set_value("Why did Airport fall?").run()
+    else:
+        at.button(key="find_ask0").click().run()
+    assert not at.exception and at.title[0].value == "AI analyst"
+    turn = at.session_state["chat"][0]
+    assert turn["source"] == "Your file" and turn["answer"] == "**It fell.**"
+
+
+@pytest.mark.parametrize("raw", [b"name,city\nAnn,Oslo\nBob,Rome\n", b"a\n1\n", b"when,n\n2026-01-01,1\n2026-01-02,5\n", b"id,ok\n1,True\n2,False\n3,True\n"])
+def test_any_small_file_renders(raw):
+    at = open_page("your-data")
+    at.file_uploader(key="up_file").set_value(("x.csv", raw, "text/csv")).run()
+    assert not at.exception and not at.error and at.metric
+    at.button(key="up_remove").click().run()
+    assert not at.exception and at.file_uploader

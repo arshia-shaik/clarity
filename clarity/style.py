@@ -59,7 +59,7 @@ def inject():
               linear-gradient(120deg, #0f3239, #1f6f78);
   border-radius: 22px; padding: 2.2rem 2.2rem 1.8rem;
 }}
-.st-key-hero h1, .st-key-hero p {{ color: #fff; }}
+.st-key-hero h1, .st-key-hero p, .st-key-hero_file button {{ color: #fff !important; }}
 .hero-stats {{ display: flex; flex-wrap: wrap; gap: .6rem 2.2rem; color: #d4e9eb; font-size: .9rem; }}
 .hero-stats b {{ color: #fff; font-size: 1.2rem; margin-right: .3rem; }}
 @media (prefers-reduced-motion: reduce) {{ [class*="st-key-tile"] button {{ transition: none; }} }}

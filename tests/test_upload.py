@@ -3,9 +3,19 @@ import pytest
 
 from clarity import guard, upload
 
+SAMPLE = """Invoice Date,Client,Contact Email,Service,Region,Hours,Amount
+""" + "\n".join(
+    f"2026-{m:02d}-{d:02d},{client},{client.split()[0].lower()}@example.com,{service},{region},{hours},\"${hours * rate:,.2f}\""
+    for m in range(1, 13)
+    for i, (d, client, service, region, rate) in enumerate((
+        (4, "Northwind Foods", "Consulting", "Europe", 150), (9, "Bluebird Clinic", "Support", "Americas", 95),
+        (15, "Harbor Logistics", "Data engineering", "Europe", 175), (21, "Juniper Hotels", "Training", "Asia", 120),
+        (26, "Bluebird Clinic", "Consulting", "Americas", 150)))
+    for hours in [8 + (m * 7 + i * 11) % 30])
+
 
 def test_sample_is_cleaned_and_masked():
-    df, masked, dupes = upload.prepare(upload.SAMPLE.encode())
+    df, masked, dupes = upload.prepare(SAMPLE.encode())
     assert list(df) == ["invoice_date", "client", "contact_email", "service", "region", "hours", "amount"]
     assert masked == ["contact_email"] and dupes == 0
     assert pd.api.types.is_datetime64_any_dtype(df.invoice_date) and pd.api.types.is_numeric_dtype(df.amount)

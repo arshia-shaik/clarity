@@ -8,7 +8,7 @@ Ask a business question in plain English and get a chart, a short summary and th
 
 ![Ask your data](docs/screenshot.png)
 
-| Finds problems by itself | Bring your own CSV |
+| Finds problems by itself | Bring your own file |
 |---|---|
 | ![Insights](docs/insights.png) | ![Your data](docs/your-data.png) |
 | **Interactive dashboard, light and dark** | **One query, three roles** |
@@ -27,7 +27,7 @@ Business users want answers from the warehouse without writing SQL. Letting an A
 - **AI analyst:** ask *why*. Claude plans several queries, each one passes the same guardrails, and the answer is withheld if it contains a number the results don't.
 - **My board:** pin any answer to a live board. It stores questions, not results, so it re-runs with the viewer's own access. Share it by link, or ask Claude for a fact-checked briefing on the whole board.
 - **What if:** replay the year's real orders with fewer returns, fewer cancellations, different prices or without the October dip, or work backwards from a revenue target.
-- **Your data:** upload a CSV and get typed columns, a quality report, automatic masking of likely personal details, a chart builder and guarded SQL. Each file lives in its own in-memory database for one session.
+- **Your data:** drop in any CSV or Excel file. In seconds Clarity cleans it, masks likely personal details, picks what to measure, builds a dashboard and reports what stands out: a store that broke away from its peers, a channel that scores badly, a mix that is slowly shifting. Then ask Claude why. There is also a chart builder and guarded SQL. Each file lives in its own in-memory database for one session.
 - **Insights:** a significance test flags regions, categories, channels or segments that move differently from their peers, explains the movement, and exports a one-page briefing.
 - **SQL lab:** write any SQL, or load an attack, and see what the guardrail decides.
 - **Why you can trust this:** every answer shows the SQL, the tables, the business definitions applied, the role in effect, and a step-by-step trace.
@@ -76,7 +76,8 @@ clarity/ai.py             # Claude: SQL generation and summaries
 clarity/insights.py       # anomaly scan, explanations, HTML briefing
 clarity/board.py          # pinned questions, ready-made boards, share links
 clarity/whatif.py         # the what-if arithmetic
-clarity/upload.py         # bring-your-own CSV: cleaning, masking, isolation
+clarity/upload.py         # bring-your-own CSV or Excel: cleaning, masking, isolation
+clarity/autopilot.py      # works out what matters in any uploaded file, without AI
 clarity/style.py          # the small amount of CSS the theme can't express
 clarity/charts.py         # Altair charts and table formatting
 clarity/snowflake_io.py   # optional live Snowflake connection

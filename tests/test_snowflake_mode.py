@@ -78,7 +78,7 @@ def test_live_proof_outage(snowflake, monkeypatch):
 
 def test_switch_to_snowflake_opens_ask(snowflake):
     at = snowflake("snowflake")
-    at.radio(key="engine").set_value("Demo warehouse (DuckDB)").run()
+    at.radio(key="engine").set_value("Built-in warehouse").run()
     at.button(key="go_live").click().run()
     assert not at.exception and at.session_state["engine"] == "Snowflake (live)"
     assert at.title[0].value == "Ask your data. Trust the answer."

@@ -1,4 +1,4 @@
-"""Bring your own CSV. Each upload lives in its own in-memory database for one browser session.
+"""Bring your own CSV or Excel file. Each upload lives in its own in-memory database for one browser session.
 
 Nothing is written to disk or shared between visitors, and personal details are masked
 before the data reaches the database, so no later query can reveal them.
@@ -6,6 +6,7 @@ before the data reaches the database, so no later query can reveal them.
 import csv
 import io
 import re
+import zipfile
 
 import duckdb
 import pandas as pd
@@ -23,9 +24,38 @@ class UploadError(Exception):
     """A problem the visitor can fix, in plain English."""
 
 
-def read_csv(raw):
+def read_excel(raw):
+    """The sheet with the most rows, starting from its real header even if there are title rows above it."""
+    try:
+        if sum(f.file_size for f in zipfile.ZipFile(io.BytesIO(raw)).infolist()) > 300_000_000:
+            raise UploadError("This workbook is too large for this shared app.")
+        sheets = pd.read_excel(io.BytesIO(raw), sheet_name=None, header=None, nrows=MAX_ROWS + 20, engine="openpyxl")
+    except UploadError:
+        raise
+    except Exception as e:
+        raise UploadError("This Excel file couldn't be opened. Save it again as .xlsx or CSV and try again.") from e
+    df = max(sheets.values(), key=len).dropna(how="all").dropna(how="all", axis=1)
+    if len(df) < 2:
+        raise UploadError("No sheet in this workbook has a header and rows.")
+    filled = df.head(15).notna().sum(axis=1)
+    top = int((filled >= 0.8 * filled.max()).to_numpy().argmax())
+    header, df = df.iloc[top], df.iloc[top + 1:]
+    df.columns = ["" if pd.isna(h) else str(h) for h in header]
+    return df.reset_index(drop=True).infer_objects()
+
+
+def read(raw):
     if not raw.strip():
         raise UploadError("The file is empty.")
+    df = read_excel(raw) if raw[:4] == b"PK\x03\x04" else read_csv(raw)
+    if df.empty:
+        raise UploadError("The file has a header but no rows.")
+    if len(df) > MAX_ROWS or df.shape[1] > MAX_COLUMNS:
+        raise UploadError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns for this shared app.")
+    return df
+
+
+def read_csv(raw):
     for encoding in ("utf-8-sig", "cp1252"):
         try:
             text = raw.decode(encoding)
@@ -44,10 +74,6 @@ def read_csv(raw):
         df = pd.read_csv(io.StringIO(text), sep=sep, nrows=MAX_ROWS + 1, low_memory=False)
     except Exception as e:
         raise UploadError(f"The file couldn't be read as CSV: {str(e).splitlines()[0]}") from e
-    if df.empty:
-        raise UploadError("The file has a header but no rows.")
-    if len(df) > MAX_ROWS or df.shape[1] > MAX_COLUMNS:
-        raise UploadError(f"The limit is {MAX_ROWS:,} rows and {MAX_COLUMNS} columns for this shared app.")
     return df
 
 
@@ -102,7 +128,7 @@ def _mask(v):
 
 def prepare(raw):
     """Returns (clean dataframe, masked column names, number of duplicate rows)."""
-    df = read_csv(raw)
+    df = read(raw)
     df.columns = _names(df.columns)
     duplicates = int(df.duplicated().sum())
     masked = []
@@ -111,6 +137,8 @@ def prepare(raw):
         if _looks_personal(c, typed):
             masked.append(c)
             typed = df[c].map(_mask).astype("object")
+        if pd.api.types.is_object_dtype(typed):  # a spreadsheet column can mix numbers, dates and text
+            typed = typed.map(lambda v: None if pd.isna(v) else str(v))
         df[c] = typed
     return df, masked, duplicates
 
@@ -170,14 +198,3 @@ def context(df, masked):
             vals = f", values such as {', '.join(map(str, df[c].dropna().unique()[:8]))}" if c in groups and _is_text(df[c]) else ""
             lines.append(f"    {c}: {df[c].dtype}{vals}")
     return "\n".join(lines)
-
-
-SAMPLE = """Invoice Date,Client,Contact Email,Service,Region,Hours,Amount
-""" + "\n".join(
-    f"2026-{m:02d}-{d:02d},{client},{client.split()[0].lower()}@example.com,{service},{region},{hours},\"${hours * rate:,.2f}\""
-    for m in range(1, 13)
-    for i, (d, client, service, region, rate) in enumerate((
-        (4, "Northwind Foods", "Consulting", "Europe", 150), (9, "Bluebird Clinic", "Support", "Americas", 95),
-        (15, "Harbor Logistics", "Data engineering", "Europe", 175), (21, "Juniper Hotels", "Training", "Asia", 120),
-        (26, "Bluebird Clinic", "Consulting", "Americas", 150)))
-    for hours in [8 + (m * 7 + i * 11) % 30])

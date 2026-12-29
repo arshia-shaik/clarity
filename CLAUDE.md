@@ -22,7 +22,8 @@ python -c "from streamlit.testing.v1 import AppTest; at=AppTest.from_file('strea
 - `clarity/insights.py`: peer-comparison anomaly scan, plain-language explanations and the HTML briefing. No AI.
 - `clarity/board.py`: pinned questions and share links. A board stores questions, never results; links carry reviewed questions only, never SQL.
 - `clarity/whatif.py`: what-if arithmetic on real orders. A replay, not a forecast: keep that wording.
-- `clarity/upload.py`: visitor CSVs. Mask before loading; one in-memory DuckDB per session, never the shared one.
+- `clarity/autopilot.py`: reads any uploaded file: picks date, measure and dimensions, then finds breaks, score gaps and mix shifts. No AI. `test_random_data_stays_quiet` guards against false alarms: keep it passing.
+- `clarity/upload.py`: visitor CSV and Excel files. Mask before loading; one in-memory DuckDB per session, never the shared one.
 - `clarity/style.py` and `.streamlit/config.toml`: look and feel. Prefer theme options over CSS; check light and dark.
 - `clarity/charts.py`: Altair charts and `table()` formatting. Use these rather than `st.bar_chart` / `st.line_chart`.
 - `clarity/guard.py`: deterministic guardrails. `validate_sql()` uses sqlglot: one SELECT, tables in `ALLOWED_TABLES`, no schema-qualified tables, blocked functions, PII columns, adds `LIMIT`. `grounding_check()` verifies numbers in AI summaries.

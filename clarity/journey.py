@@ -45,7 +45,7 @@ def person(icon, name, role, r):
         else:
             rows += f'<div class="jy-region off">{_icon("lock")}<span>{region}</span><b>Hidden</b></div>'
     masked = r["email"].startswith("*")
-    receipt = f'Snowflake receipt {escape(r["query_id"])}' if r["query_id"] else "Demo warehouse"
+    receipt = f'Snowflake receipt {escape(r["query_id"])}' if r["query_id"] else "Built-in warehouse"
     return (f'<div class="jy-person"><div class="jy-who">{_icon(icon)}<div><b>{escape(name)}</b><span>{escape(role)}</span></div></div>'
             f'<div class="jy-total">${r["revenue"] / 1e6:.2f}M</div><div class="jy-sub">from {r["customers"]:,} customers</div>{rows}'
             f'<div class="jy-email {"off" if masked else ""}">{_icon("visibility_off" if masked else "visibility")}'
