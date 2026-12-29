@@ -20,15 +20,26 @@ import streamlit as st
 
 # Community Cloud pulls updates into a running server, which can leave old modules in memory
 # next to new ones. If the files changed since they were loaded, load them again.
-_stamp = max(f.stat().st_mtime_ns for f in (Path(__file__).parent / "clarity").glob("*.py"))
-if "clarity" in sys.modules and getattr(sys.modules["clarity"], "STAMP", None) != _stamp:
-    for _name in [m for m in sys.modules if m.split(".")[0] == "clarity"]:
-        sys.modules.pop(_name, None)
-
-from clarity import ai, autopilot, board, charts, guard, insights, journey, style, upload, whatif, xray
-from clarity import snowflake_io as sf
-from clarity.data import REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report, run_query
-from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
+# Only one visitor's run does this at a time. Streamlit also clears changed modules itself, which
+# can break an import that is under way in another run (KeyError), so a failed import starts again.
+_import_lock = sys.__dict__.setdefault("_clarity_import_lock", threading.RLock())
+for _tries_left in range(5, -1, -1):
+    try:
+        with _import_lock:
+            _stamp = max(f.stat().st_mtime_ns for f in (Path(__file__).parent / "clarity").glob("*.py"))
+            if _tries_left < 5 or getattr(sys.modules.get("clarity"), "STAMP", _stamp) != _stamp:
+                for _name in [m for m in list(sys.modules) if m.split(".")[0] == "clarity"]:
+                    sys.modules.pop(_name, None)
+            from clarity import ai, autopilot, board, charts, guard, insights, journey, style, upload, whatif, xray
+            from clarity import snowflake_io as sf
+            from clarity.data import (REGIONS, CATEGORIES, CHANNELS, ROLES, START, build_database, quality_report,
+                                      run_query)
+            from clarity.semantic import LIBRARY, METRICS, TABLES, match_library, suggest
+        break
+    except (KeyError, ImportError):
+        if not _tries_left:
+            raise
+        time.sleep(0.3)  # let the update finish
 
 st.set_page_config(page_title="Clarity · governed AI analyst", page_icon="◆", layout="wide")
 DOCS = Path(__file__).parent / "docs"

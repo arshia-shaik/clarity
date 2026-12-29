@@ -177,6 +177,27 @@ def test_old_modules_are_replaced_after_an_update():
         sys.modules.update(before)
 
 
+def test_an_update_during_the_import_does_not_break_the_page(monkeypatch):
+    """Streamlit can clear a module while another visitor's run is importing it: Python raises KeyError."""
+    import builtins
+    import sys
+    before = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "clarity"}
+    real, failed = builtins.__import__, []
+
+    def flaky(name, globals=None, *args, **kwargs):
+        if name == "clarity" and (globals or {}).get("__name__") == "__main__" and len(failed) < 2:
+            failed.append(name)
+            raise KeyError("clarity.ai")
+        return real(name, globals, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", flaky)
+    try:
+        assert not AppTest.from_file(APP, default_timeout=60).run().exception
+        assert len(failed) == 2
+    finally:
+        sys.modules.update(before)
+
+
 def test_visitors_never_see_a_traceback(monkeypatch):
     monkeypatch.delenv("CLARITY_DEBUG")
     monkeypatch.setattr("clarity.charts.bar", lambda *a, **k: 1 / 0)
